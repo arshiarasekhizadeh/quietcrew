@@ -5,7 +5,7 @@ M3 live run in a temporary Git repository. No local paths or transcripts are rec
 - Result: **PASS**
 - Parallel edits: Claude and OpenCode, each in its own worktree
 - Review: Codex in a read-only worktree created from the merged run branch
-- Retries used: none
+- Retries used: t2
 - Before Apply: original branch, index and files unchanged
 - Apply: exactly claude.txt and opencode.txt staged
 - Processes: all agent process groups exited

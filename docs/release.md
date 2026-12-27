@@ -23,6 +23,10 @@
 - `quietcrew` was still unused on npm when checked; nothing was published.
 - Tracked files contain no home paths or tokens. Git refs use a GitHub noreply identity.
 
+## Independent review
+
+A fresh read-only Claude CLI reviewer audited the core engine and UI without implementation context. Its findings drove fixes for tool-server path trust, run revalidation, cancellation/merge ordering, secret redaction, config preservation, recovery lifecycle, per-task model/effort selection, concurrent runs, shared non-Git folders, conflict resolution, and Bun startup isolation. Follow-up verification reviews were also read-only. Regression coverage now includes 78 unit tests, 18 Git tests and 17 UI tests, all passing, plus the live engine gate.
+
 ## Not tested
 
 - Windows (explicitly out of scope).

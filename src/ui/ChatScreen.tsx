@@ -45,7 +45,7 @@ function Sidebar({ team, symbols, compact, usage }: { team: AgentRole[]; symbols
           <text fg={agent.status === "running" ? theme.accent : theme.text}>
             {sanitizeText(`${agent.name}  ${status(agent, symbols)}`)}
           </text>
-          <text fg={theme.dim}>{sanitizeText(agent.activity ?? agent.model)}</text>
+          <text fg={theme.dim}>{sanitizeText(agent.activity ?? agent.model ?? "missing")}</text>
           {usage.filter((item) => item.provider === agent.provider && !item.error).map((item) => (
             <text key={item.provider} fg={theme.dim}>{sanitizeText(compactUsage(item))}</text>
           ))}

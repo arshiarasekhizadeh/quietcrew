@@ -13,6 +13,7 @@ export class TestBackend implements Backend {
   discard?: Backend["discard"];
   summarize?: Backend["summarize"];
   permissionHandler?: (request: PermissionPresentation) => void;
+  teamUpdates = 0;
   private waiting?: { resolve(value: string): void };
 
   constructor(reply?: string) {
@@ -54,6 +55,10 @@ export class TestBackend implements Backend {
 
   async models(): Promise<ModelCatalog> {
     return demoModelCatalog;
+  }
+
+  async updateTeam(): Promise<void> {
+    this.teamUpdates += 1;
   }
 
   setPermissionHandler(handler: (request: PermissionPresentation) => void): void {

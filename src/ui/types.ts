@@ -9,8 +9,8 @@ export type AgentRole = {
   name: string;
   purpose: string;
   provider: string;
-  model: string;
-  effort: string;
+  model?: string;
+  effort?: string;
   access: "read" | "edit";
   status: AgentStatus;
   activity?: string;
@@ -83,6 +83,7 @@ export type Backend = {
   importConnections?(): Promise<ConnectionInfo[]>;
   run?(plan: Plan, onChange: (tasks: ScheduledTask[]) => void, continueDirty?: boolean): Promise<ScheduledTask[]>;
   summarize?(): Promise<string>;
+  canFallback?(taskId: string): boolean;
   fallback?(taskId: string): Promise<void>;
   retry?(taskId: string): Promise<void>;
   skip?(taskId: string): Promise<void>;

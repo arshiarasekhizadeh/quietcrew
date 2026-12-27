@@ -53,7 +53,7 @@ export function ModelsScreen({ team, catalog, onChange, onClose, providerFilter,
     }
     const changed = team.map((agent, index) =>
       targets(row).includes(index)
-        ? { ...agent, provider: model.provider, model: model.id, effort: model.efforts.includes(agent.effort) ? agent.effort : (model.efforts[0] ?? agent.effort) }
+        ? { ...agent, provider: model.provider, model: model.id, effort: model.efforts.length === 0 ? undefined : model.efforts.includes(agent.effort ?? "") ? agent.effort : model.efforts[0] }
         : agent,
     );
     onChange(changed);
@@ -64,11 +64,15 @@ export function ModelsScreen({ team, catalog, onChange, onClose, providerFilter,
   function cycleEffort(direction: number): void {
     if (!active) return;
     const model = allModels(catalog).find((item) => item.provider === active.provider && item.id === active.model);
-    const efforts = model?.efforts ?? [active.effort];
-    const current = Math.max(0, efforts.indexOf(active.effort));
-    const effort = efforts[(current + direction + efforts.length) % efforts.length] ?? active.effort;
+    const efforts = model?.efforts ?? (active.effort ? [active.effort] : []);
+    if (efforts.length === 0) {
+      setNotice("This provider has no effort option");
+      return;
+    }
+    const current = Math.max(0, efforts.indexOf(active.effort ?? ""));
+    const effort = efforts[(current + direction + efforts.length) % efforts.length] ?? active.effort ?? "default";
     if (onOverride) {
-      const modelChoice = model ?? { provider: active.provider, id: active.model, efforts };
+      const modelChoice = model ?? { provider: active.provider, id: active.model ?? "", efforts };
       onOverride(modelChoice, effort);
       return;
     }
@@ -161,10 +165,10 @@ export function ModelsScreen({ team, catalog, onChange, onClose, providerFilter,
         return (
           <box key={agent.name} flexDirection="row" backgroundColor={index === row ? theme.selection : theme.background}>
             <text fg={index === row ? theme.accent : theme.text}>
-              {sanitizeText(`${marker} ${agent.name.padEnd(12)} ${agent.provider.padEnd(12)} ${agent.model.padEnd(22)}`)}
+              {sanitizeText(`${marker} ${agent.name.padEnd(12)} ${agent.provider.padEnd(12)} ${(agent.model ?? "missing").padEnd(22)}`)}
             </text>
             <text fg={missing ? theme.error : theme.dim}>
-              {sanitizeText(missing ? "missing" : index === row ? `‹ ${agent.effort} ›` : agent.effort)}
+              {sanitizeText(missing ? "missing" : index === row ? `‹ ${agent.effort ?? "default"} ›` : agent.effort ?? "default")}
             </text>
           </box>
         );

@@ -131,9 +131,11 @@ async function prompt(
 
   if (script === "secret") {
     const secret = process.env.QUIETCREW_FAKE_SECRET ?? "";
-    process.stderr.write(secret.slice(0, Math.ceil(secret.length / 2)));
+    process.stderr.write(process.env.QUIETCREW_FAKE_SECRET_NEWLINE
+      ? `${secret}x`
+      : secret.slice(0, Math.ceil(secret.length / 2)));
     await pause(20, session);
-    process.stderr.write(`${secret.slice(Math.ceil(secret.length / 2))}\n`);
+    process.stderr.write(`${process.env.QUIETCREW_FAKE_SECRET_NEWLINE ? `${secret.slice(1)}\n` : `${secret.slice(Math.ceil(secret.length / 2))}\n`}`);
     await text(client, session.id, "Secret test complete");
     return { stopReason: "end_turn" };
   }

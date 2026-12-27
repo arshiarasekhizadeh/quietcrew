@@ -76,6 +76,72 @@ describe("worktrees", () => {
     expect(run.finishEdit("t2", async () => undefined)).rejects.toThrow(WorkspaceConflictError);
   });
 
+  test("retry cannot commit conflict markers", async () => {
+    const { cwd, state } = await repo();
+    const run = await WorktreeRun.create(cwd, "marker-retry", state);
+    const one = await run.createTask("t1");
+    const two = await run.createTask("t2");
+    await change(join(one, "file.txt"), "one\n");
+    await change(join(two, "file.txt"), "two\n");
+    await run.finishEdit("t1");
+    await expect(run.finishEdit("t2", async () => undefined)).rejects.toThrow(WorkspaceConflictError);
+    await expect(run.finishEdit("t2", async () => undefined)).rejects.toThrow(WorkspaceConflictError);
+    expect(git(run.mainPath, "log", "-1", "--pretty=%s")).not.toContain("resolve t2");
+  });
+
+  test("an abort queued behind another merge does not merge the task", async () => {
+    const { cwd, state } = await repo();
+    const run = await WorktreeRun.create(cwd, "abort-merge", state);
+    const path = await run.createTask("t1");
+    await change(join(path, "aborted.txt"), "do not merge\n");
+    const controller = new AbortController();
+    controller.abort();
+    await expect(run.finishEdit("t1", undefined, controller.signal)).rejects.toThrow();
+    expect(await Bun.file(join(run.mainPath, "aborted.txt")).exists()).toBe(false);
+  });
+
+  test("ordinary heading underlines are not treated as conflict markers", async () => {
+    const { cwd, state } = await repo();
+    await change(join(cwd, "file.txt"), "Heading\n=======\nbase\n");
+    git(cwd, "add", "file.txt");
+    git(cwd, "commit", "--quiet", "-m", "heading");
+    const run = await WorktreeRun.create(cwd, "heading", state);
+    const path = await run.createTask("t1");
+    await change(join(path, "other.txt"), "ok\n");
+    await run.finishEdit("t1");
+    expect(await Bun.file(join(run.mainPath, "other.txt")).exists()).toBe(true);
+  });
+
+  test("keeping the task version creates a merge resolution commit", async () => {
+    const { cwd, state } = await repo();
+    const run = await WorktreeRun.create(cwd, "keep-version", state);
+    const one = await run.createTask("t1");
+    const two = await run.createTask("t2");
+    await change(join(one, "file.txt"), "one\n");
+    await change(join(two, "file.txt"), "two\n");
+    await run.finishEdit("t1");
+    await run.finishEdit("t2", async (path) => {
+      await writeFile(join(path, "file.txt"), "two\n");
+    });
+    expect(await readFile(join(run.mainPath, "file.txt"), "utf8")).toBe("two\n");
+    expect(git(two, "log", "-1", "--pretty=%s")).toContain("resolve t2");
+  });
+
+  test("stopping during conflict resolution does not merge", async () => {
+    const { cwd, state } = await repo();
+    const run = await WorktreeRun.create(cwd, "stop-resolution", state);
+    const one = await run.createTask("t1");
+    const two = await run.createTask("t2");
+    await change(join(one, "file.txt"), "one\n");
+    await change(join(two, "file.txt"), "two\n");
+    await run.finishEdit("t1");
+    const controller = new AbortController();
+    await expect(run.finishEdit("t2", async () => {
+      controller.abort();
+    }, controller.signal)).rejects.toThrow();
+    expect(await readFile(join(run.mainPath, "file.txt"), "utf8")).toBe("one\n");
+  });
+
   test("an agent switching branches fails", async () => {
     const { cwd, state } = await repo();
     const run = await WorktreeRun.create(cwd, "branch", state);

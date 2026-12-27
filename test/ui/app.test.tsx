@@ -147,6 +147,29 @@ describe("team and connections", () => {
   });
 });
 
+describe("run lifecycle", () => {
+  test("does not rewrite team config on mount and stops an active run", async () => {
+    const backend = new TestBackend(planReply);
+    const { setup } = await renderApp(backend, "quiet", 140);
+    expect(backend.teamUpdates).toBe(0);
+    backend.run = (plan) => new Promise((resolve) => {
+      backend.cancel = async () => {
+        backend.cancelled = true;
+        resolve(plan.tasks.map((task) => ({ ...task, state: "stopped" as const, attempt: 0 })));
+      };
+    });
+    await setup.mockInput.typeText("add");
+    setup.mockInput.pressEnter();
+    await setup.waitForFrame((frame) => frame.includes("Test plan"));
+    await Bun.sleep(430);
+    setup.mockInput.pressEnter();
+    await setup.flush();
+    setup.mockInput.pressKey("x", { ctrl: true });
+    await setup.flush();
+    expect(backend.cancelled).toBe(true);
+  });
+});
+
 describe("permission cards", () => {
   test("shows the full command and waits for explicit approval", async () => {
     const backend = new TestBackend(planReply);

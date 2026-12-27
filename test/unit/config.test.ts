@@ -34,6 +34,24 @@ describe("config", () => {
     expect(parseConfig(updated).coordinator).toBe("reviewer");
   });
 
+  test("nested edits preserve inline maps and section boundaries", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "quietcrew-config-nested-"));
+    const file = join(directory, "config.yaml");
+    try {
+      await writeFile(file, "version: 1\nmcp: {docs: {url: \"https://example.com\"}} # keep\ntools:\n  docs: {run: [echo]}\n");
+      const loader = new ConfigLoader(file);
+      await loader.load();
+      await loader.updateNested("mcp", "other", { command: "bun" });
+      const source = await readFile(file, "utf8");
+      expect(source).toContain("docs: {\"url\":\"https://example.com\"}");
+      expect(source).toContain("other: {\"command\":\"bun\"}");
+      expect(source).toContain("# keep");
+      expect(source).toContain("tools:\n  docs: {run: [echo]}");
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   test("reserved keys are rejected", () => {
     expect(() => parseConfig("version: 1\nconstructor: bad\n")).toThrow("reserved key");
   });

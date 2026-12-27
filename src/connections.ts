@@ -60,7 +60,13 @@ export function resolveMcpServers(
 export function mcpSecrets(servers: McpServer[]): string[] {
   return servers.flatMap((server) => {
     if ("command" in server) return server.env.map((variable) => variable.value);
-    return server.headers.map((header) => header.value);
+    return [
+      server.url,
+      ...server.headers.flatMap((header) => [
+        header.value,
+        header.value.replace(/^Bearer\s+/i, ""),
+      ]),
+    ];
   }).filter((value) => value && !/^\$\{[A-Z_][A-Z0-9_]*\}$/.test(value));
 }
 
@@ -208,9 +214,16 @@ function importMap(
 function cleanConnection(name: string, connection: McpConnection, warnings: string[]): McpConnection {
   const env = Object.fromEntries(Object.entries(connection.env ?? {}).map(([key]) => [key, placeholder(key)]));
   const headers = Object.fromEntries(Object.entries(connection.headers ?? {}).map(([key]) => [key, placeholder(key)]));
+  let redactNext = false;
   const args = (connection.args ?? []).map((argument, index) => {
-    if (looksSecret(argument)) {
+    const secretFlag = /^--?[a-z0-9_-]*(?:token|secret|api[_-]?key|password|signature)[a-z0-9_-]*$/i.test(argument);
+    if (secretFlag && !redactNext) {
+      redactNext = true;
+      return argument;
+    }
+    if (redactNext || looksSecret(argument)) {
       warnings.push(`${name}: redacted a secret-looking argument`);
+      redactNext = false;
       return `\${ARG_${index + 1}}`;
     }
     return argument;

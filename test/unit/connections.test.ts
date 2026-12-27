@@ -41,7 +41,7 @@ describe("connection import", () => {
         mcpServers: {
           docs: {
             command: "server",
-            args: ["; rm -rf", "--token=secret-arg"],
+            args: ["; rm -rf", "--token=secret-arg", "--password", "secret-next-arg", "--access_token", "secret-underscore", "--authToken", "secret-camel", "--secret-key", "secret-dashed"],
             env: { API_KEY: "secret-env" },
           },
           web: { url: "https://example.com?token=secret-url", headers: { Authorization: "Bearer secret-header" } },
@@ -52,6 +52,10 @@ describe("connection import", () => {
       expect(serialized).not.toContain("secret-env");
       expect(serialized).not.toContain("secret-header");
       expect(serialized).not.toContain("secret-arg");
+      expect(serialized).not.toContain("secret-next-arg");
+      expect(serialized).not.toContain("secret-underscore");
+      expect(serialized).not.toContain("secret-camel");
+      expect(serialized).not.toContain("secret-dashed");
       expect(serialized).not.toContain("secret-url");
       expect(connections.docs?.args?.[0]).toBe("; rm -rf");
       expect(connections.docs?.env?.API_KEY).toBe("${API_KEY}");

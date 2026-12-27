@@ -16,7 +16,7 @@ import type {
   ToolCall,
   ToolCallUpdate,
 } from "@agentclientprotocol/sdk";
-import { appendFile, mkdir } from "node:fs/promises";
+import { appendFile, chmod, mkdir, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, resolve } from "node:path";
 import nodeProcess from "node:process";
 
@@ -117,7 +117,7 @@ export class AcpSession {
     this.initialization = initialization;
     this.cwd = options.cwd;
     this.stderrPath = options.stderrPath;
-    this.redactions = (options.redactions ?? []).filter((value) => value.length > 0);
+    this.redactions = [...new Set((options.redactions ?? []).filter((value) => value.length > 0))];
     this.onUpdate = options.onUpdate;
   }
 
@@ -126,7 +126,8 @@ export class AcpSession {
       throw new Error("The ACP working directory must be absolute");
     }
     await mkdir(dirname(options.stderrPath), { recursive: true, mode: 0o700 });
-    await Bun.write(options.stderrPath, "");
+    await writeFile(options.stderrPath, "", { mode: 0o600 });
+    await chmod(options.stderrPath, 0o600);
 
     const env = Object.fromEntries(
       [...Object.entries(process.env), ...Object.entries(options.env ?? {})].filter(
@@ -405,11 +406,10 @@ export class AcpSession {
     const retained = Math.max(0, ...this.redactions.map((secret) => secret.length - 1));
     try {
       for await (const chunk of this.process.stderr) {
-        secretTail += decoder.decode(chunk, { stream: true });
+        secretTail = redactSecrets(secretTail + decoder.decode(chunk, { stream: true }), this.redactions);
         const readyLength = Math.max(0, secretTail.length - retained);
-        const ready = secretTail.slice(0, readyLength);
+        const text = secretTail.slice(0, readyLength);
         secretTail = secretTail.slice(readyLength);
-        const text = redactSecrets(ready, this.redactions);
         pending += text;
         const lines = pending.split(/\r?\n/);
         pending = lines.pop() ?? "";
@@ -421,7 +421,7 @@ export class AcpSession {
           appendFile(this.stderrPath, text, { mode: 0o600 }),
         );
       }
-      pending += redactSecrets(secretTail + decoder.decode(), this.redactions);
+      pending += secretTail + decoder.decode();
       if (pending) {
         const safePending = redactSecrets(pending, this.redactions);
         this.stderrLines.push(safePending);
@@ -481,7 +481,7 @@ function signalGroup(pid: number, signal: "SIGTERM" | "SIGKILL"): void {
 }
 
 export function redactSecrets(text: string, secrets: string[]): string {
-  return secrets.filter(Boolean).reduce(
+  return [...secrets].filter(Boolean).sort((a, b) => b.length - a.length).reduce(
     (safe, secret) => safe.replaceAll(secret, "[redacted]"),
     text,
   );

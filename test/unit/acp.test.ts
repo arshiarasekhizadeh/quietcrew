@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { AcpSession } from "../../src/acp.ts";
@@ -80,6 +80,7 @@ describe("ACP sessions", () => {
   test("secrets are redacted even when split across stderr chunks", async () => {
     const secret = "split-secret-value";
     process.env.QUIETCREW_FAKE_SECRET = secret;
+    process.env.QUIETCREW_FAKE_SECRET_NEWLINE = "1";
     const { session } = await fake("secret", () => "deny", [secret]);
     await session.configure({ mode: "default" });
     await session.prompt("secret");
@@ -87,7 +88,9 @@ describe("ACP sessions", () => {
     const log = await readFile(join(directories[0]!, "stderr.log"), "utf8");
     expect(log).not.toContain(secret);
     expect(log).toContain("[redacted]");
+    expect((await stat(join(directories[0]!, "stderr.log"))).mode & 0o777).toBe(0o600);
     delete process.env.QUIETCREW_FAKE_SECRET;
+    delete process.env.QUIETCREW_FAKE_SECRET_NEWLINE;
     await expectNoProcess(session);
   });
 

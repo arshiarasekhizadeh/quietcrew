@@ -35,6 +35,7 @@ export type SchedulerOptions = {
   fallbacks?: Record<string, string>;
   maxParallel?: number;
   exclusiveWrites?: boolean;
+  holdForRecovery?: boolean;
   run: (run: TaskRun) => Promise<string>;
   savePartial?: (task: ScheduledTask) => Promise<void>;
   onChange?: (tasks: ScheduledTask[]) => void;
@@ -88,7 +89,6 @@ export class Scheduler {
   skip(id: string): void {
     const task = this.task(id);
     this.controllers.get(id)?.abort();
-    this.controllers.delete(id);
     task.state = "skipped";
     task.error = undefined;
     task.reason = undefined;
@@ -103,10 +103,9 @@ export class Scheduler {
   stop(id?: string): void {
     for (const task of this.tasks) {
       if (id && task.id !== id) continue;
-      if (["waiting", "running", "needs-you", "blocked"].includes(task.state)) {
+      if (["waiting", "running", "needs-you", "blocked", "failed", "conflict"].includes(task.state)) {
         task.state = "stopped";
         this.controllers.get(task.id)?.abort();
-        this.controllers.delete(task.id);
       }
     }
     this.tick();
@@ -139,6 +138,8 @@ export class Scheduler {
     if (!agent) throw new Error(`No fallback is registered for ${task.agent}`);
     await this.options.savePartial?.(task);
     task.agent = agent;
+    task.model = undefined;
+    task.effort = undefined;
     task.attempt += 1;
     task.state = "waiting";
     task.reason = undefined;
@@ -147,8 +148,13 @@ export class Scheduler {
   }
 
   async waitForIdle(): Promise<void> {
-    if (this.tasks.every((task) => !["waiting", "running", "needs-you"].includes(task.state))) return;
+    if (this.isIdle()) return;
     await new Promise<void>((resolve) => this.idleResolvers.push(resolve));
+  }
+
+  fallbackFor(id: string): string | undefined {
+    const task = this.task(id);
+    return this.options.fallbacks?.[task.agent];
   }
 
   private tick(): void {
@@ -164,9 +170,18 @@ export class Scheduler {
       }
     }
     this.emit();
-    if (this.tasks.every((task) => !["waiting", "running", "needs-you"].includes(task.state))) {
+    if (this.isIdle()) {
       for (const resolve of this.idleResolvers.splice(0)) resolve();
     }
+  }
+
+  private isIdle(): boolean {
+    if (this.controllers.size > 0) return false;
+    return this.tasks.every((task) => {
+      if (["waiting", "running", "needs-you"].includes(task.state)) return false;
+      if (this.options.holdForRecovery && ["failed", "conflict"].includes(task.state)) return false;
+      return true;
+    });
   }
 
   private canStart(task: ScheduledTask): boolean {

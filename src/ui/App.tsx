@@ -13,6 +13,7 @@ import { RunsScreen } from "./RunsScreen.tsx";
 import { WorkflowsScreen } from "./WorkflowsScreen.tsx";
 import { DirtyWorkspaceError } from "../live.ts";
 import type { StoredRun } from "../store.ts";
+import { limitRecoveryAction } from "./usage.ts";
 import { builtInThemes, customThemePath, getTheme, loadCustomTheme, ThemeContext } from "./theme.ts";
 import { watch as watchFile } from "node:fs";
 import type { AppProps, ChatItem, ModelCatalog, Plan, AgentStatus, UsageLimit, ConnectionInfo, PermissionPresentation } from "./types.ts";
@@ -121,11 +122,21 @@ export function App({
   }, [backend]);
 
   const teamSignature = JSON.stringify(team.map((agent) => [agent.name, agent.provider, agent.model, agent.effort, agent.access, agent.fallback, agent.use, agent.instructions]));
+  const mountedTeam = useRef(false);
   useEffect(() => {
+    if (!mountedTeam.current) {
+      mountedTeam.current = true;
+      return;
+    }
     if (backend.updateTeam) void backend.updateTeam(team).catch((error: unknown) => setNotice(error instanceof Error ? error.message : String(error)));
   }, [backend, teamSignature]);
 
+  const mountedTheme = useRef(false);
   useEffect(() => {
+    if (!mountedTheme.current) {
+      mountedTheme.current = true;
+      return;
+    }
     if (backend.setTheme) void backend.setTheme(themeName).catch(() => undefined);
   }, [backend, themeName]);
 
@@ -301,15 +312,21 @@ export function App({
       const key = `${task.id}:${task.attempt}:${task.state}`;
       if (task.state === "needs-you" && task.reason === "limit" && !notifiedTasks.current.has(key)) {
         notifiedTasks.current.add(key);
+        const hasFallback = backend.canFallback?.(task.id) === true;
         presentPermission({
           id: `limit-${key}`,
           title: `${task.agent} reached its usage limit`,
-          command: "enter fallback agent   r retry   d skip this task",
+          command: hasFallback ? "enter fallback agent   r retry   d skip this task" : "No fallback registered · enter retry   r skip   d stop run",
           canRun: true,
           respond: (choice) => {
-            if (choice === "allow") void backend.fallback?.(task.id);
-            else if (choice === "run") void backend.retry?.(task.id);
-            else void backend.skip?.(task.id);
+            const recovery = limitRecoveryAction(hasFallback, choice);
+            const action = recovery === "fallback" ? backend.fallback?.(task.id)
+              : recovery === "retry" ? backend.retry?.(task.id)
+                : recovery === "skip" ? backend.skip?.(task.id) : backend.cancel();
+            void action?.catch((error: unknown) => {
+              notifiedTasks.current.delete(key);
+              setNotice(error instanceof Error ? error.message : String(error));
+            });
           },
         });
       }
@@ -321,9 +338,11 @@ export function App({
           command: `${task.error ?? "Task failed"}\n\nenter retry   r skip   d stop run · ctrl+g changes the agent before retry`,
           canRun: true,
           respond: (choice) => {
-            if (choice === "allow") void backend.retry?.(task.id);
-            else if (choice === "run") void backend.skip?.(task.id);
-            else void backend.cancel();
+            const action = choice === "allow" ? backend.retry?.(task.id) : choice === "run" ? backend.skip?.(task.id) : backend.cancel();
+            void action?.catch((error: unknown) => {
+              notifiedTasks.current.delete(key);
+              setNotice(error instanceof Error ? error.message : String(error));
+            });
           },
         });
       }
@@ -357,6 +376,8 @@ export function App({
       return;
     }
     addMessage("quietcrew", `Plan approved: ${approved.title}`);
+    setPending(true);
+    pendingRef.current = true;
     try {
       const tasks = await backend.run(approved, updateScheduledTasks, continueDirty);
       setContinueDirty(false);
@@ -375,6 +396,9 @@ export function App({
         setPlanFocused(true);
       }
       setNotice(error instanceof Error ? error.message : String(error));
+    } finally {
+      setPending(false);
+      pendingRef.current = false;
     }
   }
 
@@ -569,7 +593,7 @@ export function App({
                 tasks: current.tasks.map((task, index) => index === planTask ? {
                   ...task,
                   model: model.id,
-                  effort: effort ?? model.efforts[0] ?? task.effort,
+                  effort: effort ?? task.effort,
                 } : task),
               } : current);
             } : undefined}

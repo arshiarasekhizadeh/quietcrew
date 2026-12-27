@@ -140,6 +140,67 @@ describe("scheduler", () => {
     expect(scheduler.snapshot()[0]?.state).toBe("done");
   });
 
+  test("recovery holds the run open and fallback clears overrides", async () => {
+    let finished = false;
+    const planned = plan(1);
+    planned.tasks[0]!.model = "missing-on-fallback";
+    planned.tasks[0]!.effort = "extreme";
+    const scheduler = new Scheduler(planned, {
+      ...options,
+      holdForRecovery: true,
+      fallbacks: { builder: "reviewer" },
+      run: async ({ attempt }) => {
+        if (attempt === 0) throw new Error("failed");
+        return "recovered";
+      },
+    });
+    const started = scheduler.start().then(() => { finished = true; });
+    await Bun.sleep(20);
+    expect(finished).toBe(false);
+    expect(scheduler.snapshot()[0]?.state).toBe("failed");
+    scheduler.retry("t1");
+    await started;
+    expect(finished).toBe(true);
+
+    const limited = new Scheduler(planned, {
+      ...options,
+      holdForRecovery: true,
+      fallbacks: { builder: "reviewer" },
+      run: async ({ attempt }) => {
+        if (attempt === 0) throw new LimitReachedError("limit");
+        return "fallback";
+      },
+    });
+    const limitedStart = limited.start();
+    await Bun.sleep(10);
+    expect(limited.fallbackFor("t1")).toBe("reviewer");
+    await limited.fallback("t1");
+    expect(limited.snapshot()[0]?.model).toBeUndefined();
+    expect(limited.snapshot()[0]?.effort).toBeUndefined();
+    await limitedStart;
+  });
+
+  test("stop waits for task promises to settle before another run can start", async () => {
+    let release: () => void = () => undefined;
+    const scheduler = new Scheduler(plan(1), {
+      ...options,
+      run: ({ signal }) => new Promise<string>((resolve) => {
+        release = () => resolve("stopped late");
+        signal.addEventListener("abort", () => undefined);
+      }),
+    });
+    const started = scheduler.start();
+    await Bun.sleep(5);
+    scheduler.stop();
+    let finished = false;
+    void started.then(() => { finished = true; });
+    await Bun.sleep(10);
+    expect(finished).toBe(false);
+    release();
+    await started;
+    expect(finished).toBe(true);
+  });
+
   test("shared mode permits only one writer and no reader during it", async () => {
     const tasks = [
       { ...plan(1).tasks[0]!, id: "t1", mode: "edit" as const },

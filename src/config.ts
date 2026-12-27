@@ -124,9 +124,12 @@ export class ConfigLoader {
     if (!/^[a-z][a-z0-9-]*$/.test(name)) throw new Error(`Invalid ${section} name ${name}`);
     const encoded = JSON.stringify(value);
     const lines = this.source.split("\n");
+    const sectionLine = lines.findIndex((line) => new RegExp(`^${section}:`).test(line));
+    const sectionEnd = sectionLine < 0 ? lines.length : lines.findIndex((line, index) => index > sectionLine && /^[^\s#][^:]*:/.test(line));
+    const end = sectionEnd < 0 ? lines.length : sectionEnd;
     const entry = new RegExp(`^(  ${name}:).*$`);
     let replaced = false;
-    for (let index = 0; index < lines.length; index += 1) {
+    for (let index = sectionLine < 0 ? lines.length : sectionLine + 1; index < end; index += 1) {
       if (entry.test(lines[index] ?? "")) {
         lines[index] = `  ${name}: ${encoded}`;
         replaced = true;
@@ -134,10 +137,16 @@ export class ConfigLoader {
       }
     }
     if (!replaced) {
-      const sectionLine = lines.findIndex((line) => new RegExp(`^${section}:`).test(line));
       if (sectionLine >= 0) {
-        lines[sectionLine] = `${section}:`;
-        lines.splice(sectionLine + 1, 0, `  ${name}: ${encoded}`);
+        if (/\{.*\}/.test(lines[sectionLine] ?? "")) {
+          const comment = (lines[sectionLine] ?? "").match(/(\s+#.*)$/)?.[1] ?? "";
+          const existing = Object.entries((this.current[section] ?? {}) as Record<string, unknown>)
+            .filter(([key]) => key !== name)
+            .map(([key, item]) => `  ${key}: ${JSON.stringify(item)}`);
+          lines.splice(sectionLine, end - sectionLine, `${section}:${comment}`, ...existing, `  ${name}: ${encoded}`);
+        } else {
+          lines.splice(end, 0, `  ${name}: ${encoded}`);
+        }
       } else {
         lines.push(`${section}:`, `  ${name}: ${encoded}`);
       }

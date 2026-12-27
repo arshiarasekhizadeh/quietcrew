@@ -132,8 +132,9 @@ export class WorktreeRun {
   async finishEdit(
     id: string,
     resolveConflict?: (cwd: string, files: string[]) => Promise<void>,
+    signal?: AbortSignal,
   ): Promise<void> {
-    const operation = this.mergeQueue.then(() => this.mergeTask(id, resolveConflict));
+    const operation = this.mergeQueue.then(() => this.mergeTask(id, resolveConflict, signal));
     this.mergeQueue = operation.catch(() => undefined);
     return operation;
   }
@@ -183,23 +184,39 @@ export class WorktreeRun {
   private async mergeTask(
     id: string,
     resolveConflict?: (cwd: string, files: string[]) => Promise<void>,
+    signal?: AbortSignal,
   ): Promise<void> {
+    signal?.throwIfAborted();
     const path = this.taskPath(id);
     const branch = this.taskBranch(id);
+    const residual = await git(path, ["grep", "--name-only", "-E", "^(<{7} |>{7} )"]);
+    if (residual.stdout) throw new WorkspaceConflictError(residual.stdout.split("\n").filter(Boolean));
+    signal?.throwIfAborted();
     if ((await mustGit(path, ["branch", "--show-current"])) !== branch) {
       throw new Error(`Task ${id} switched branches`);
     }
     await mustGit(path, ["add", "-A"]);
     const changed = await git(path, ["diff", "--cached", "--quiet"]);
+    signal?.throwIfAborted();
     if (changed.code !== 0) await mustGit(path, ["commit", "-m", `quietcrew: ${id}`]);
+    signal?.throwIfAborted();
+    const beforeMerge = await mustGit(this.mainPath, ["rev-parse", "HEAD"]);
     const merged = await git(this.mainPath, ["merge", "--no-ff", branch]);
+    if (signal?.aborted) {
+      await mustGit(this.mainPath, ["reset", "--hard", beforeMerge]);
+      throw new Error("Task stopped before merge");
+    }
     if (merged.code === 0) return;
 
+    signal?.throwIfAborted();
     await git(this.mainPath, ["merge", "--abort"]);
+    signal?.throwIfAborted();
     await git(path, ["merge", this.mainBranch]);
     const files = await this.conflictFiles(path);
     if (!resolveConflict) throw new WorkspaceConflictError(files);
+    signal?.throwIfAborted();
     await resolveConflict(path, files);
+    signal?.throwIfAborted();
     await mustGit(path, ["add", "-A"]);
     const remaining = await this.conflictFiles(path);
     const markers: string[] = [];
@@ -207,14 +224,23 @@ export class WorktreeRun {
       const fullPath = join(path, file);
       if (!existsSync(fullPath)) continue;
       const content = await readFile(fullPath, "utf8");
-      if (/^(?:<{7}|={7}|>{7})/m.test(content)) markers.push(file);
+      if (/^(?:<{7} |>{7} )/m.test(content)) markers.push(file);
     }
     if (remaining.length || markers.length) {
       throw new WorkspaceConflictError([...new Set([...remaining, ...markers])]);
     }
     const resolution = await git(path, ["diff", "--cached", "--quiet"]);
-    if (resolution.code !== 0) await mustGit(path, ["commit", "-m", `quietcrew: resolve ${id}`]);
+    const mergeHead = await git(path, ["rev-parse", "--verify", "MERGE_HEAD"]);
+    signal?.throwIfAborted();
+    if (resolution.code !== 0 || mergeHead.code === 0) {
+      await mustGit(path, ["commit", "-m", `quietcrew: resolve ${id}`]);
+    }
+    signal?.throwIfAborted();
     const retry = await git(this.mainPath, ["merge", "--no-ff", branch]);
+    if (signal?.aborted) {
+      await mustGit(this.mainPath, ["reset", "--hard", beforeMerge]);
+      throw new Error("Task stopped during conflict resolution");
+    }
     if (retry.code !== 0) {
       await git(this.mainPath, ["merge", "--abort"]);
       throw new WorkspaceConflictError(await this.conflictFiles(this.mainPath));

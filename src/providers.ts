@@ -194,12 +194,16 @@ export function providerCommand(
 export async function cliModels(name: ProviderName): Promise<string[]> {
   if (name !== "antigravity" && name !== "opencode") return [];
   const command = name === "antigravity" ? ["agy", "models"] : ["opencode", "models"];
-  const result = Bun.spawnSync(command, { stdout: "pipe", stderr: "pipe" });
-  if (result.exitCode !== 0) {
-    throw new Error(`${command.join(" ")} failed: ${result.stderr.toString()}`);
+  const child = Bun.spawn(command, { stdout: "pipe", stderr: "pipe" });
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+  if (code !== 0) {
+    throw new Error(`${command.join(" ")} failed: ${stderr}`);
   }
-  return result.stdout
-    .toString()
+  return stdout
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter((line) => line && !/^Fetching\b/i.test(line) && !/^ID\s+/i.test(line))
@@ -332,9 +336,14 @@ export async function providerUsage(
 ): Promise<ProviderUsage[]> {
   if (name === "opencode") return [{ provider: name, label: "OpenCode", error: "not reported" }];
   if (name === "antigravity") {
-    const result = Bun.spawnSync(["agy", "usage", "--json"], { stdout: "pipe", stderr: "pipe" });
-    if (result.exitCode !== 0) return [{ provider: name, label: "Antigravity", error: "usage unavailable" }];
-    return normalizeUsage(name, JSON.parse(result.stdout.toString()));
+    const child = Bun.spawn(["agy", "usage", "--json"], { stdout: "pipe", stderr: "pipe" });
+    const [stdout, , code] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+    if (code !== 0) return [{ provider: name, label: "Antigravity", error: "usage unavailable" }];
+    return normalizeUsage(name, JSON.parse(stdout));
   }
   const { command, env } = providerCommand(name, adapters, cwd, "read");
   const session = await AcpSession.start({
