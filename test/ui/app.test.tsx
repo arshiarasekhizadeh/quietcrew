@@ -1,0 +1,120 @@
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { testRender } from "@opentui/react/test-utils";
+import { App } from "../../src/ui/App.tsx";
+import { builtInThemes } from "../../src/ui/theme.ts";
+import { TestBackend, planReply } from "./helpers.tsx";
+
+const originalError = console.error;
+beforeAll(() => {
+  console.error = (...args: unknown[]) => {
+    // Native OpenTUI events intentionally do not use React's DOM-oriented act scheduler.
+    if (typeof args[0] === "string" && args[0].includes("act(...)")) return;
+    originalError(...args);
+  };
+});
+afterAll(() => {
+  console.error = originalError;
+});
+
+const openCleanups: Array<() => Promise<void>> = [];
+afterEach(async () => {
+  while (openCleanups.length) await openCleanups.pop()?.();
+});
+
+async function renderApp(backend = new TestBackend(), theme = "quiet", width = 100, height = 30) {
+  const setup = await testRender(<App backend={backend} initialTheme={theme} />, { width, height });
+  // OpenTUI native key, resize and stream events are outside React's act scope.
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
+  openCleanups.push(() => setup.dispose());
+  await setup.flush();
+  return { setup, backend };
+}
+
+describe("responsive chat", () => {
+  for (const theme of builtInThemes) {
+    for (const width of [80, 140]) {
+      test(`${theme} renders at ${width} columns`, async () => {
+        const { setup } = await renderApp(new TestBackend(), theme, width);
+        const frame = setup.captureCharFrame();
+        expect(frame).toContain("What should we make together?");
+        expect(frame).toContain("ctrl+k menu");
+        expect(frame).not.toContain("┌");
+        if (width === 80) expect(frame).toContain("6 agents");
+        if (width === 140) expect(frame).toContain("reviewer");
+      });
+    }
+  }
+
+  test("small terminals show a resize message and recover", async () => {
+    const { setup } = await renderApp(new TestBackend(), "quiet", 80, 30);
+    setup.resize(50, 10);
+    await setup.flush();
+    expect(setup.captureCharFrame()).toContain("make the window larger");
+    setup.resize(100, 30);
+    await setup.flush();
+    expect(setup.captureCharFrame()).toContain("What should we make together?");
+  });
+});
+
+describe("models", () => {
+  test("a role model can be changed in three key presses plus search text", async () => {
+    const { setup } = await renderApp(new TestBackend(), "quiet", 140);
+    setup.mockInput.pressKey("p", { ctrl: true });
+    await setup.flush();
+    expect(setup.captureCharFrame()).toContain("Models");
+    setup.mockInput.pressEnter();
+    await setup.flush();
+    await setup.mockInput.typeText("local");
+    await setup.flush();
+    expect(setup.captureCharFrame()).toContain("opencode/fake/local");
+    setup.mockInput.pressEnter();
+    await setup.flush();
+    const frame = setup.captureCharFrame();
+    expect(frame).toContain("fake/local");
+    expect(frame).toContain("What should we make together?");
+  });
+});
+
+describe("plan keyboard safety", () => {
+  test("typing prevents card focus and approval has a 400 ms guard", async () => {
+    const backend = new TestBackend();
+    backend.defer();
+    const { setup } = await renderApp(backend, "quiet", 140);
+    await setup.mockInput.typeText("add");
+    setup.mockInput.pressEnter();
+    await setup.flush();
+    await setup.mockInput.typeText("draft");
+    backend.finish(planReply);
+    await setup.waitForFrame((frame) => frame.includes("Test plan"));
+    expect(setup.captureCharFrame()).toContain("tab to answer");
+
+    setup.mockInput.pressEnter();
+    await setup.flush();
+    expect(setup.captureCharFrame()).toContain("Test plan");
+    setup.mockInput.pressTab();
+    setup.mockInput.pressEnter();
+    await setup.flush();
+    expect(setup.captureCharFrame()).toContain("Test plan");
+
+    await Bun.sleep(430);
+    setup.mockInput.pressEnter();
+    await setup.flush();
+    expect(setup.captureCharFrame()).toContain("This design demo does not execute tasks");
+    expect(setup.captureCharFrame()).not.toContain("Test plan");
+  });
+});
+
+describe("untrusted output", () => {
+  test("agent escape and bidi sequences never reach the frame", async () => {
+    const backend = new TestBackend("safe \u001b[31mred\u001b[0m \u001b]52;c;Zml4ZWQ=\u0007 \u202Etext");
+    const { setup } = await renderApp(backend, "quiet", 100);
+    await setup.mockInput.typeText("hello");
+    setup.mockInput.pressEnter();
+    await setup.waitForFrame((frame) => frame.includes("safe red"));
+    const frame = setup.captureCharFrame();
+    expect(frame).toContain("safe red");
+    expect(frame).not.toContain("\u001b");
+    expect(frame).not.toContain("\u202E");
+    expect(frame).not.toContain("Zml4ZWQ");
+  });
+});

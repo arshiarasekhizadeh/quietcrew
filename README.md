@@ -13,6 +13,13 @@ Requirements: Bun 1.3.14 or newer and Node.js 22 or newer.
 ```sh
 bun install
 bun run typecheck
+bun run test
+```
+
+Try the account-free UI demo:
+
+```sh
+bun src/index.tsx --demo
 ```
 
 ## Licence

@@ -293,6 +293,7 @@ export class AcpSession {
     }
     this.closed = true;
     this.connection.close();
+    this.process.stdin.end();
     const exited = await Promise.race([
       this.process.exited.then(() => true),
       Bun.sleep(5_000).then(() => false),
