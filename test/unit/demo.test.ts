@@ -18,7 +18,10 @@ describe("fake-agent demo backend", () => {
       expect(streamed).toBe(reply);
 
       const plan = await backend.send("add a double jump", () => undefined);
-      expect(lastPlan(plan).plan?.tasks).toHaveLength(3);
+      const parsed = lastPlan(plan).plan;
+      expect(parsed?.tasks).toHaveLength(3);
+      const tasks = await backend.run!(parsed!, () => undefined);
+      expect(tasks.every((task) => task.state === "done")).toBe(true);
       expect((await backend.models()).claude?.length).toBeGreaterThan(0);
     } finally {
       await backend.dispose();

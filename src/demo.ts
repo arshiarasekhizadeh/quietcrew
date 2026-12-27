@@ -1,4 +1,5 @@
 import { AcpSession } from "./acp.ts";
+import { Scheduler, type ScheduledTask } from "./scheduler.ts";
 import type { AgentRole, Backend, ModelCatalog, Plan } from "./ui/types.ts";
 import { sanitizeText } from "./sanitize.ts";
 
@@ -44,8 +45,13 @@ export function demoPlanBlock(): string {
 
 export class DemoBackend implements Backend {
   private onChunk?: (text: string) => void;
+  private activeScheduler?: Scheduler;
 
-  private constructor(private readonly session: AcpSession) {}
+  private constructor(
+    private readonly session: AcpSession,
+    private readonly cwd: string,
+    private readonly stderrPath: string,
+  ) {}
 
   static async start(cwd: string, stderrPath: string): Promise<DemoBackend> {
     const bun = Bun.which("bun");
@@ -67,7 +73,7 @@ export class DemoBackend implements Backend {
     await session.listOptions();
     await session.newSession();
     await session.configure({ mode: "default", model: "fake/claude", effort: "high" });
-    backend = new DemoBackend(session);
+    backend = new DemoBackend(session, cwd, stderrPath);
     return backend;
   }
 
@@ -86,7 +92,45 @@ export class DemoBackend implements Backend {
   }
 
   async cancel(): Promise<void> {
-    await this.session.cancel();
+    if (this.activeScheduler) this.activeScheduler.stop();
+    else await this.session.cancel();
+  }
+
+  async run(plan: Plan, onChange: (tasks: ScheduledTask[]) => void): Promise<ScheduledTask[]> {
+    const bun = Bun.which("bun");
+    if (!bun) throw new Error("Bun is required for the demo");
+    const fakeAgent = new URL("../test/fake-agent.ts", import.meta.url).pathname;
+    const scheduler = new Scheduler(plan, {
+      goal: plan.title,
+      agentInstructions: Object.fromEntries(demoTeam.map((agent) => [agent.name, agent.purpose])),
+      maxParallel: 3,
+      onChange,
+      run: async ({ task, prompt }) => {
+        const session = await AcpSession.start({
+          command: [bun, fakeAgent],
+          cwd: this.cwd,
+          env: { QUIETCREW_FAKE_SCRIPT: task.mode === "edit" ? "edit" : "normal" },
+          stderrPath: this.stderrPath,
+          onPermission: () => "deny",
+        });
+        try {
+          await session.newSession();
+          await session.configure({ mode: "default", model: "fake/claude", effort: "high" });
+          let result = "";
+          await session.prompt(prompt);
+          return result || `${task.title} completed by the fake agent.`;
+        } finally {
+          await session.dispose();
+        }
+      },
+    });
+    this.activeScheduler = scheduler;
+    try {
+      await scheduler.start();
+      return scheduler.snapshot();
+    } finally {
+      this.activeScheduler = undefined;
+    }
   }
 
   async models(): Promise<ModelCatalog> {

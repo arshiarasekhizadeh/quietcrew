@@ -1,3 +1,5 @@
+import type { ScheduledTask } from "../scheduler.ts";
+
 export type AgentStatus = "idle" | "running" | "waiting" | "done" | "needs you" | "stopped";
 
 export type AgentRole = {
@@ -46,6 +48,7 @@ export type Backend = {
   send(message: string, onChunk: (text: string) => void): Promise<string>;
   cancel(): Promise<void>;
   models(): Promise<ModelCatalog>;
+  run?(plan: Plan, onChange: (tasks: ScheduledTask[]) => void): Promise<ScheduledTask[]>;
   dispose(): Promise<void>;
 };
 

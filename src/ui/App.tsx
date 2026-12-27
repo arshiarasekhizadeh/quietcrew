@@ -6,7 +6,8 @@ import { canUsePlanKeys, ChatScreen, shouldFocusPlan } from "./ChatScreen.tsx";
 import { keys, matchesKey } from "./keys.ts";
 import { ModelsScreen } from "./ModelsScreen.tsx";
 import { builtInThemes, getTheme, ThemeContext } from "./theme.ts";
-import type { AppProps, ChatItem, ModelCatalog, Plan } from "./types.ts";
+import type { AppProps, ChatItem, ModelCatalog, Plan, AgentStatus } from "./types.ts";
+import type { ScheduledTask } from "../scheduler.ts";
 
 type Screen = "chat" | "models" | "menu";
 
@@ -174,6 +175,45 @@ export function App({
     await backend.cancel();
   }
 
+  function updateScheduledTasks(tasks: ScheduledTask[]): void {
+    setTeam((current) => current.map((agent) => {
+      const assigned = tasks.filter((task) => task.agent === agent.name);
+      const active = assigned.find((task) => task.state === "running" || task.state === "needs-you") ?? assigned.at(-1);
+      if (!active) return { ...agent, status: "idle", activity: undefined };
+      const states: Record<string, AgentStatus> = {
+        waiting: "waiting",
+        running: "running",
+        done: "done",
+        failed: "needs you",
+        stopped: "stopped",
+        conflict: "needs you",
+        "needs-you": "needs you",
+        blocked: "waiting",
+        skipped: "stopped",
+      };
+      return { ...agent, status: states[active.state] ?? "idle", activity: active.title };
+    }));
+  }
+
+  async function approvePlan(): Promise<void> {
+    if (!plan) return;
+    const approved = plan;
+    setPlan(undefined);
+    setPlanFocused(false);
+    if (!backend.run) {
+      addMessage("quietcrew", "Plan approved. This design demo does not execute tasks.");
+      return;
+    }
+    addMessage("quietcrew", `Plan approved: ${approved.title}`);
+    try {
+      const tasks = await backend.run(approved, updateScheduledTasks);
+      const done = tasks.filter((task) => task.state === "done").length;
+      addMessage("lead", `${done} of ${tasks.length} tasks finished. Review the results when ready.`);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : String(error));
+    }
+  }
+
   function exit(): void {
     void backend.dispose().finally(() => onExit?.());
   }
@@ -263,9 +303,7 @@ export function App({
     if (!canUsePlanKeys(planFocused, planCreatedAt)) return;
     if (matchesKey(event, keys.approve)) {
       event.preventDefault();
-      setPlan(undefined);
-      setPlanFocused(false);
-      addMessage("quietcrew", "Plan approved. This design demo does not execute tasks.");
+      void approvePlan();
     } else if (matchesKey(event, keys.discard)) {
       event.preventDefault();
       setPlan(undefined);

@@ -6,6 +6,7 @@ import type {
   SessionNotification,
 } from "@agentclientprotocol/sdk";
 import { Readable, Writable } from "node:stream";
+import { writeFile } from "node:fs/promises";
 import { demoPlanBlock } from "../src/demo.ts";
 
 type FakeSession = {
@@ -23,7 +24,7 @@ const initialOptions = (): SessionConfigOption[] => [
     name: "Mode",
     category: "mode",
     type: "select",
-    currentValue: "default",
+    currentValue: script === "ignored-mode" ? "auto" : "default",
     options: [
       { value: "default", name: "Default" },
       { value: "auto", name: "Automatic" },
@@ -123,6 +124,9 @@ async function prompt(
 ): Promise<acp.PromptResponse> {
   const session = sessionFor(params);
   session.cancelled = false;
+  if (process.env.QUIETCREW_FAKE_PROMPT_MARKER) {
+    await writeFile(process.env.QUIETCREW_FAKE_PROMPT_MARKER, "prompt sent");
+  }
   const promptText = params.prompt.flatMap((block) => block.type === "text" ? [block.text] : []).join("\n");
 
   if (script === "crash") process.exit(1);
@@ -229,7 +233,10 @@ const app = acp
     if (!option || option.type !== "select" || typeof params.value !== "string") {
       throw acp.RequestError.invalidParams("Unknown fake option");
     }
-    option.currentValue = params.value;
+    const available = option.options.flatMap((item) =>
+      "options" in item ? item.options.map((value) => value.value) : [item.value],
+    );
+    if (available.includes(params.value)) option.currentValue = params.value;
     return { configOptions: session.options };
   })
   .onRequest(acp.methods.agent.session.prompt, async ({ params, client }) => prompt(client, params))
