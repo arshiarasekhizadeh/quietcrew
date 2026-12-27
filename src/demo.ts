@@ -1,6 +1,6 @@
 import { AcpSession } from "./acp.ts";
 import { Scheduler, type ScheduledTask } from "./scheduler.ts";
-import type { AgentRole, Backend, ModelCatalog, Plan } from "./ui/types.ts";
+import type { AgentRole, Backend, ModelCatalog, Plan, UsageLimit } from "./ui/types.ts";
 import { sanitizeText } from "./sanitize.ts";
 
 export const demoModelCatalog: ModelCatalog = {
@@ -135,6 +135,15 @@ export class DemoBackend implements Backend {
 
   async models(): Promise<ModelCatalog> {
     return demoModelCatalog;
+  }
+
+  async usage(): Promise<UsageLimit[]> {
+    return [
+      { provider: "claude", label: "Claude demo quota", percentRemaining: 73, remaining: 73, limit: 100, unit: "%", resetText: "resets in 42 min" },
+      { provider: "codex", label: "Codex demo quota", percentRemaining: 41, remaining: 41, limit: 100, unit: "%", resetText: "resets tomorrow" },
+      { provider: "antigravity", label: "Antigravity demo credits", remaining: 8250, limit: 10000, unit: "credits", resetText: "resets in 3 days" },
+      { provider: "opencode", label: "OpenCode", error: "not reported" },
+    ];
   }
 
   async dispose(): Promise<void> {

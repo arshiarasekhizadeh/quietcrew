@@ -1,7 +1,8 @@
 import { sanitizeText } from "../sanitize.ts";
 import { bindingLabel, keys } from "./keys.ts";
 import { useTheme } from "./theme.ts";
-import type { AgentRole, ChatItem, Plan } from "./types.ts";
+import type { AgentRole, ChatItem, Plan, UsageLimit } from "./types.ts";
+import { compactUsage } from "./usage.ts";
 
 export function shouldFocusPlan(input: string): boolean {
   return input.length === 0;
@@ -26,13 +27,14 @@ function status(agent: AgentRole, symbols: "unicode" | "ascii"): string {
   return `${marks[agent.status]} ${agent.status}`;
 }
 
-function Sidebar({ team, symbols, compact }: { team: AgentRole[]; symbols: "unicode" | "ascii"; compact: boolean }) {
+function Sidebar({ team, symbols, compact, usage }: { team: AgentRole[]; symbols: "unicode" | "ascii"; compact: boolean; usage: UsageLimit[] }) {
   const theme = useTheme();
   if (compact) {
     const active = team.filter((agent) => agent.status === "running").length;
+    const limits = usage.filter((item) => !item.error).slice(0, 2).map((item) => `${item.provider} ${compactUsage(item)}`);
     return (
       <text fg={theme.dim}>
-        {sanitizeText(`${active} running · ${team.filter((agent) => agent.status === "idle").length} idle · ${team.length} agents`)}
+        {sanitizeText(`${active} running · ${team.filter((agent) => agent.status === "idle").length} idle · ${team.length} agents${limits.length ? ` · ${limits.join(" · ")}` : ""}`)}
       </text>
     );
   }
@@ -44,6 +46,9 @@ function Sidebar({ team, symbols, compact }: { team: AgentRole[]; symbols: "unic
             {sanitizeText(`${agent.name}  ${status(agent, symbols)}`)}
           </text>
           <text fg={theme.dim}>{sanitizeText(agent.activity ?? agent.model)}</text>
+          {usage.filter((item) => item.provider === agent.provider && !item.error).map((item) => (
+            <text key={item.provider} fg={theme.dim}>{sanitizeText(compactUsage(item))}</text>
+          ))}
         </box>
       ))}
     </box>
@@ -76,6 +81,7 @@ export type ChatScreenProps = {
   projectName: string;
   branch: string;
   team: AgentRole[];
+  usage: UsageLimit[];
   messages: ChatItem[];
   plan?: Plan;
   planFocused: boolean;
@@ -104,7 +110,7 @@ export function ChatScreen(props: ChatScreenProps) {
         <text fg={theme.dim}>{`${running} running`}</text>
       </box>
       <box marginTop={1} marginBottom={1}>
-        {props.sidebarVisible && compact && <Sidebar team={props.team} symbols={props.symbols} compact />}
+        {props.sidebarVisible && compact && <Sidebar team={props.team} symbols={props.symbols} compact usage={props.usage} />}
       </box>
       <box flexDirection="row" flexGrow={1}>
         <box flexDirection="column" flexGrow={1} paddingRight={compact ? 0 : 3}>
@@ -131,7 +137,7 @@ export function ChatScreen(props: ChatScreenProps) {
           {props.plan && !props.planFocused && <text fg={theme.warn}>tab to answer</text>}
           {props.notice && <text fg={theme.warn}>{sanitizeText(props.notice)}</text>}
         </box>
-        {props.sidebarVisible && !compact && <Sidebar team={props.team} symbols={props.symbols} compact={false} />}
+        {props.sidebarVisible && !compact && <Sidebar team={props.team} symbols={props.symbols} compact={false} usage={props.usage} />}
       </box>
       <box flexDirection="row" justifyContent="space-between" marginTop={1}>
         <box flexDirection="row" flexGrow={1}>

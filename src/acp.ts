@@ -193,6 +193,12 @@ export class AcpSession {
     return this.initialization.agentCapabilities;
   }
 
+  async quotaStatus(): Promise<unknown | undefined> {
+    const capabilities = this.initialization.agentCapabilities as { quota?: boolean } | undefined;
+    if (!capabilities?.quota) return undefined;
+    return this.agent.request("quota/status", {});
+  }
+
   get models(): string[] {
     const model = findConfigOption(this.configOptions, "model");
     return model && model.type === "select" ? selectValues(model) : [];

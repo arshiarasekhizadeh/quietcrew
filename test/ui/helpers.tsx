@@ -1,11 +1,12 @@
 import { demoModelCatalog } from "../../src/demo.ts";
-import type { Backend, ModelCatalog } from "../../src/ui/types.ts";
+import type { Backend, ModelCatalog, UsageLimit } from "../../src/ui/types.ts";
 
 export class TestBackend implements Backend {
   reply = "Hello from the fake agent.";
   sent: string[] = [];
   cancelled = false;
   disposed = false;
+  usage?: () => Promise<UsageLimit[]>;
   private waiting?: { resolve(value: string): void };
 
   constructor(reply?: string) {

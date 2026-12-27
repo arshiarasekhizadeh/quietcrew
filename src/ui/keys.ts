@@ -3,6 +3,7 @@ import type { KeyEvent } from "@opentui/core";
 export const keys = {
   menu: "ctrl+k",
   models: "ctrl+p",
+  usage: "ctrl+u",
   sidebar: "ctrl+b",
   stop: "ctrl+x",
   quit: "ctrl+c",

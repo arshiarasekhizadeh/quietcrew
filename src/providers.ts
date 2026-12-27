@@ -1,6 +1,20 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
+import { AcpSession } from "./acp.ts";
+
+export type ProviderUsage = {
+  provider: string;
+  label: string;
+  used?: number;
+  remaining?: number;
+  limit?: number;
+  unit?: string;
+  percentRemaining?: number;
+  resetsAt?: string;
+  resetText?: string;
+  error?: string;
+};
 
 export const providerNames = [
   "claude",
@@ -196,6 +210,119 @@ export function apiKeyWarnings(env = process.env): string[] {
   return ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CODEX_API_KEY"]
     .filter((key) => Boolean(env[key]))
     .map((key) => `${key} is set: usage may be billed to that key instead of the subscription`);
+}
+
+export async function providerUsage(
+  name: ProviderName,
+  cwd: string,
+  adapters = adapterDirectory(),
+): Promise<ProviderUsage[]> {
+  if (name === "opencode") return [{ provider: name, label: "OpenCode", error: "not reported" }];
+  if (name === "antigravity") {
+    const result = Bun.spawnSync(["agy", "usage", "--json"], { stdout: "pipe", stderr: "pipe" });
+    if (result.exitCode !== 0) return [{ provider: name, label: "Antigravity", error: "usage unavailable" }];
+    return normalizeUsage(name, JSON.parse(result.stdout.toString()));
+  }
+  const { command, env } = providerCommand(name, adapters, cwd, "read");
+  const session = await AcpSession.start({
+    command,
+    cwd,
+    env,
+    stderrPath: join(tmpdir(), `quietcrew-${name}-quota.log`),
+    onPermission: () => "deny",
+  });
+  try {
+    const raw = await session.quotaStatus();
+    return raw === undefined
+      ? [{ provider: name, label: name, error: "not reported" }]
+      : normalizeUsage(name, raw);
+  } finally {
+    await session.dispose();
+  }
+}
+
+export function normalizeUsage(provider: ProviderName, raw: unknown): ProviderUsage[] {
+  const entries = usageEntries(raw);
+  const normalized = entries.map((entry, index) => usageEntry(provider, entry, index));
+  if (normalized.length) return normalized;
+  const emptyPools = isRecord(raw) && Array.isArray(raw.pools) && raw.pools.length === 0;
+  return [{
+    provider,
+    label: provider,
+    error: emptyPools ? "no active limits reported" : "quota format not recognized",
+  }];
+}
+
+function usageEntries(raw: unknown): Record<string, unknown>[] {
+  if (Array.isArray(raw)) return raw.filter(isRecord);
+  if (!isRecord(raw)) return [];
+  if (Array.isArray(raw.pools)) {
+    return raw.pools.flatMap((pool) => {
+      if (!isRecord(pool) || !Array.isArray(pool.meters)) return [];
+      return pool.meters.filter(isRecord).map((meter) => ({
+        poolLabel: stringField(pool, ["label"]),
+        ...meter,
+      }));
+    });
+  }
+  if (isRecord(raw.command) && isRecord(raw.command.data) && Array.isArray(raw.command.data.groups)) {
+    return raw.command.data.groups.flatMap((group) => {
+      if (!isRecord(group) || !Array.isArray(group.buckets)) return [];
+      return group.buckets.filter(isRecord).map((bucket) => ({
+        groupLabel: stringField(group, ["name"]),
+        ...bucket,
+      }));
+    });
+  }
+  for (const key of ["quotas", "limits", "usage", "rateLimits", "rate_limits"]) {
+    const value = raw[key];
+    if (Array.isArray(value)) return value.filter(isRecord);
+    if (isRecord(value)) return [value];
+  }
+  return [raw];
+}
+
+function usageEntry(provider: ProviderName, raw: Record<string, unknown>, index: number): ProviderUsage {
+  const window = stringField(raw, ["window"]);
+  const group = stringField(raw, ["groupLabel", "poolLabel"]);
+  const label = stringField(raw, ["label", "name", "type"])
+    ?? (group && window ? `${group} ${window}` : window ?? `${provider} ${index + 1}`);
+  const remaining = numberField(raw, ["remaining", "remainingRequests", "remainingTokens", "creditsRemaining", "remaining_requests", "remaining_tokens"]);
+  const used = numberField(raw, ["used", "usedRequests", "usedTokens", "creditsUsed", "used_requests", "used_tokens"]);
+  const limit = numberField(raw, ["limit", "total", "maximum", "max", "requestLimit", "tokenLimit"]);
+  const usedPercent = numberField(raw, ["usedPercent", "used_percent"]);
+  const remainingFraction = numberField(raw, ["remaining_fraction"]);
+  const percentRemaining = numberField(raw, ["percentRemaining", "remainingPercent", "remainingPercentage", "remaining_percentage"])
+    ?? (remainingFraction !== undefined ? remainingFraction * 100 : undefined)
+    ?? (usedPercent !== undefined ? 100 - usedPercent : undefined)
+    ?? (numberField(raw, ["utilization"]) !== undefined ? 100 - numberField(raw, ["utilization"])! : undefined);
+  const resetsAt = stringField(raw, ["resetsAt", "resetAt", "reset", "resets_at", "reset_at", "reset_time"]);
+  const resetSeconds = numberField(raw, ["resetInSeconds", "resetAfterSeconds", "reset_in_seconds"]);
+  return {
+    provider,
+    label,
+    used,
+    remaining,
+    limit,
+    unit: stringField(raw, ["unit", "units"]),
+    percentRemaining,
+    resetsAt,
+    resetText: resetSeconds !== undefined ? `resets in ${Math.ceil(resetSeconds / 60)} min` : stringField(raw, ["resetText", "resetDescription"]),
+  };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
+function numberField(raw: Record<string, unknown>, keys: string[]): number | undefined {
+  for (const key of keys) if (typeof raw[key] === "number") return raw[key] as number;
+  return undefined;
+}
+
+function stringField(raw: Record<string, unknown>, keys: string[]): string | undefined {
+  for (const key of keys) if (typeof raw[key] === "string") return raw[key] as string;
+  return undefined;
 }
 
 export function assertProviderAccess(

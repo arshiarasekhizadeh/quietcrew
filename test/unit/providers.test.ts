@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   assertProviderAccess,
   codexConfig,
+  normalizeUsage,
   versionAtLeast,
 } from "../../src/providers.ts";
 
@@ -29,6 +30,30 @@ describe("provider safety", () => {
     expect(config.sandbox_mode).toBe("workspace-write");
     expect(config.projects["/tmp/project"]?.trust_level).toBe("untrusted");
     expect("approval_policy" in config).toBe(false);
+  });
+});
+
+describe("usage limits", () => {
+  test("normalizes Codex meters", () => {
+    const usage = normalizeUsage("codex", {
+      pools: [{ poolId: "plan", meters: [{ meterId: "monthly", label: "30d limit", usedPercent: 2, resetsAt: "2027-01-26T14:18:55.000Z" }] }],
+    });
+    expect(usage[0]?.percentRemaining).toBe(98);
+    expect(usage[0]?.label).toBe("30d limit");
+    expect(usage[0]?.resetsAt).toContain("2027-01-26");
+  });
+
+  test("normalizes Antigravity buckets and empty Claude pools", () => {
+    const usage = normalizeUsage("antigravity", {
+      command: { data: { groups: [{ name: "Gemini", buckets: [{ window: "5h", remaining_fraction: 0.5, reset_time: "2026-12-27T19:14:29Z" }] }] } },
+    });
+    expect(usage[0]?.percentRemaining).toBe(50);
+    expect(usage[0]?.label).toBe("Gemini 5h");
+    expect(normalizeUsage("claude", { pools: [] })[0]?.error).toBe("no active limits reported");
+  });
+
+  test("read-only Codex uses the read-only sandbox", () => {
+    expect(codexConfig("/tmp/project", "read").sandbox_mode).toBe("read-only");
   });
 });
 

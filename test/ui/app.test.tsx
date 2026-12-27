@@ -104,6 +104,30 @@ describe("plan keyboard safety", () => {
   });
 });
 
+describe("usage limits", () => {
+  test("shows remaining quota and reset times for providers that report them", async () => {
+    const backend = new TestBackend();
+    backend.usage = async () => [
+      { provider: "claude", label: "Claude quota", percentRemaining: 73, resetText: "resets in 42 min" },
+      { provider: "antigravity", label: "Antigravity credits", remaining: 8250, limit: 10000, unit: "credits", resetsAt: new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString() },
+      { provider: "opencode", label: "OpenCode", error: "not reported" },
+    ];
+    const { setup } = await renderApp(backend, "quiet", 140);
+    await setup.waitForFrame((frame) => frame.includes("73% left"));
+    setup.mockInput.pressKey("u", { ctrl: true });
+    await setup.flush();
+    const frame = setup.captureCharFrame();
+    expect(frame).toContain("Usage limits");
+    expect(frame).toContain("8,250 credits remaining");
+    expect(frame).toContain("resets in 3 hr");
+    expect(frame).toContain("not reported");
+    setup.mockInput.pressEscape();
+    await Bun.sleep(50);
+    await setup.flush();
+    expect(setup.captureCharFrame()).toContain("What should we make together?");
+  });
+});
+
 describe("untrusted output", () => {
   test("agent escape and bidi sequences never reach the frame", async () => {
     const backend = new TestBackend("safe \u001b[31mred\u001b[0m \u001b]52;c;Zml4ZWQ=\u0007 \u202Etext");
