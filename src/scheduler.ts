@@ -1,5 +1,6 @@
 import type { ApprovedPlan, PlannedTask } from "./plan.ts";
 import { taskPrompt } from "./plan.ts";
+import { WorkspaceConflictError } from "./workspace.ts";
 
 export type TaskState =
   | "waiting"
@@ -208,6 +209,9 @@ export class Scheduler {
           task.reason = "limit";
         } else if (controller.signal.aborted) {
           task.state = "stopped";
+        } else if (error instanceof WorkspaceConflictError) {
+          task.state = "conflict";
+          task.error = `Unresolved conflicts: ${error.files.join(", ")}`;
         } else {
           task.state = "failed";
         }

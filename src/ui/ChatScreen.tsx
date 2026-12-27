@@ -1,7 +1,7 @@
 import { sanitizeText } from "../sanitize.ts";
 import { bindingLabel, keys } from "./keys.ts";
 import { useTheme } from "./theme.ts";
-import type { AgentRole, ChatItem, Plan, UsageLimit } from "./types.ts";
+import type { AgentRole, ChatItem, PermissionPresentation, Plan, UsageLimit } from "./types.ts";
 import { compactUsage } from "./usage.ts";
 
 export function shouldFocusPlan(input: string): boolean {
@@ -55,7 +55,7 @@ function Sidebar({ team, symbols, compact, usage }: { team: AgentRole[]; symbols
   );
 }
 
-function PlanCard({ plan, focused, ready, team }: { plan: Plan; focused: boolean; ready: boolean; team: AgentRole[] }) {
+function PlanCard({ plan, focused, ready, team, selectedTask }: { plan: Plan; focused: boolean; ready: boolean; team: AgentRole[]; selectedTask: number }) {
   const theme = useTheme();
   return (
     <box flexDirection="column" marginTop={1} marginBottom={1}>
@@ -63,7 +63,7 @@ function PlanCard({ plan, focused, ready, team }: { plan: Plan; focused: boolean
       {plan.tasks.map((task, index) => {
         const agent = team.find((role) => role.name === task.agent);
         return (
-          <text key={task.id} fg={theme.text}>
+          <text key={task.id} fg={index === selectedTask ? theme.accent : theme.text}>
             {sanitizeText(`  ${index + 1}  ${task.title}  ${task.agent}  ${task.model ?? agent?.model ?? "missing"}${task.after.length ? `  after ${task.after.join(",")}` : ""}`)}
           </text>
         );
@@ -84,9 +84,13 @@ export type ChatScreenProps = {
   usage: UsageLimit[];
   messages: ChatItem[];
   plan?: Plan;
+  permission?: PermissionPresentation;
+  permissionFocused: boolean;
+  permissionCreatedAt: number;
   planFocused: boolean;
   planCreatedAt: number;
   planTools: boolean;
+  planTask: number;
   input: string;
   pending: boolean;
   notice?: string;
@@ -121,12 +125,25 @@ export function ChatScreen(props: ChatScreenProps) {
             </box>
           ))}
           {props.pending && <text fg={theme.accent}>● lead is thinking</text>}
+          {props.permission && (
+            <box flexDirection="column" marginTop={1} marginBottom={1}>
+              <text fg={theme.warn}>{sanitizeText(props.permission.title)}</text>
+              <text fg={theme.text}>{sanitizeText(props.permission.command)}</text>
+              <text fg={theme.dim}>
+                {planKeysReady(props.permissionCreatedAt, props.now)
+                  ? `enter allow once${props.permission.canRun ? "   r allow for this run" : ""}   d deny`
+                  : "reading…"}
+              </text>
+              {!props.permissionFocused && <text fg={theme.warn}>tab to answer</text>}
+            </box>
+          )}
           {props.plan && (
             <PlanCard
               plan={props.plan}
               focused={props.planFocused}
               ready={planReady}
               team={props.team}
+              selectedTask={props.planTask}
             />
           )}
           {props.planTools && props.plan && (

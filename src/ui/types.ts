@@ -1,5 +1,7 @@
 import type { ScheduledTask } from "../scheduler.ts";
 import type { ProviderUsage } from "../providers.ts";
+import type { StoredRun } from "../store.ts";
+import type { AgentConfig } from "../config.ts";
 
 export type AgentStatus = "idle" | "running" | "waiting" | "done" | "needs you" | "stopped";
 
@@ -57,14 +59,41 @@ export type ConnectionInfo = {
   warning?: string;
 };
 
+export type PermissionPresentation = {
+  id: string;
+  title: string;
+  command: string;
+  canRun: boolean;
+  respond(choice: "allow" | "run" | "deny"): void;
+};
+
 export type Backend = {
   send(message: string, onChunk: (text: string) => void): Promise<string>;
   cancel(): Promise<void>;
   models(): Promise<ModelCatalog>;
+  team?(): AgentRole[];
+  projectApprovals?(): AgentConfig[];
+  approveProject?(agent: AgentConfig): Promise<void>;
+  updateTeam?(team: AgentRole[]): Promise<void>;
+  setTheme?(theme: string): Promise<void>;
+  setPermissionHandler?(handler: (request: PermissionPresentation) => void): void;
+  setEventHandler?(handler: (text: string) => void): void;
   usage?(): Promise<UsageLimit[]>;
   connections?(): Promise<ConnectionInfo[]>;
   importConnections?(): Promise<ConnectionInfo[]>;
-  run?(plan: Plan, onChange: (tasks: ScheduledTask[]) => void): Promise<ScheduledTask[]>;
+  run?(plan: Plan, onChange: (tasks: ScheduledTask[]) => void, continueDirty?: boolean): Promise<ScheduledTask[]>;
+  summarize?(): Promise<string>;
+  fallback?(taskId: string): Promise<void>;
+  retry?(taskId: string): Promise<void>;
+  skip?(taskId: string): Promise<void>;
+  diff?(): Promise<string>;
+  apply?(): Promise<void>;
+  discard?(): Promise<void>;
+  runs?(): Promise<StoredRun[]>;
+  openRun?(run: StoredRun): Promise<void>;
+  workflows?(): Promise<string[]>;
+  saveWorkflow?(name: string, plan: Plan): Promise<void>;
+  loadWorkflow?(name: string): Promise<Plan>;
   dispose(): Promise<void>;
 };
 

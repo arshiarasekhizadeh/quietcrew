@@ -147,6 +147,44 @@ describe("team and connections", () => {
   });
 });
 
+describe("permission cards", () => {
+  test("shows the full command and waits for explicit approval", async () => {
+    const backend = new TestBackend(planReply);
+    let responded = false;
+    const command = `bash -lc "echo ${"long-value-".repeat(20)}"`;
+    backend.run = async (plan) => {
+      const answer = new Promise<void>((resolve) => {
+        backend.permissionHandler?.({
+          id: "permission-1",
+          title: "builder requests a command",
+          command,
+          canRun: true,
+          respond: () => {
+            responded = true;
+            resolve();
+          },
+        });
+      });
+      await answer;
+      return plan.tasks.map((task) => ({ ...task, state: "done", attempt: 0 }));
+    };
+    backend.diff = async () => "diff --git a/file b/file";
+    const { setup } = await renderApp(backend, "quiet", 140);
+    await setup.mockInput.typeText("add");
+    setup.mockInput.pressEnter();
+    await setup.waitForFrame((frame) => frame.includes("Test plan"));
+    await Bun.sleep(430);
+    setup.mockInput.pressEnter();
+    await setup.waitForFrame((frame) => frame.includes("builder requests a command"));
+    expect(setup.captureCharFrame()).toContain("long-value-long-value-long-value");
+    expect(responded).toBe(false);
+    await Bun.sleep(430);
+    setup.mockInput.pressEnter();
+    await setup.waitForFrame((frame) => frame.includes("Diff review"));
+    expect(responded).toBe(true);
+  });
+});
+
 describe("untrusted output", () => {
   test("agent escape and bidi sequences never reach the frame", async () => {
     const backend = new TestBackend("safe \u001b[31mred\u001b[0m \u001b]52;c;Zml4ZWQ=\u0007 \u202Etext");

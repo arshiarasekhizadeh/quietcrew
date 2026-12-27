@@ -1,4 +1,7 @@
 import { createContext, useContext } from "react";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { configPaths } from "../config.ts";
 
 export type Theme = {
   name: string;
@@ -61,6 +64,22 @@ export function getTheme(name: string, noColor = Boolean(process.env.NO_COLOR)):
   const base = themes[name as BuiltInTheme] ?? themes.quiet;
   if (!noColor) return base;
   return { name: base.name };
+}
+
+export function customThemePath(name: string): string {
+  if (!/^[a-z][a-z0-9-]*$/.test(name)) throw new Error("Invalid custom theme name");
+  return join(configPaths().themes, `${name}.yaml`);
+}
+
+export async function loadCustomTheme(name: string, noColor = Boolean(process.env.NO_COLOR)): Promise<Theme> {
+  const raw = Bun.YAML.parse(await readFile(customThemePath(name), "utf8")) as Record<string, unknown>;
+  const allowed = new Set(["text", "dim", "accent", "warn", "error", "background", "selection"]);
+  const overrides = Object.fromEntries(Object.entries(raw).filter(([key, value]) => allowed.has(key) && typeof value === "string")) as Partial<Theme>;
+  const base = { ...themes.quiet, ...overrides, name };
+  if (base.text?.startsWith("#") && base.background?.startsWith("#") && contrastRatio(base.text, base.background) < 4.5) {
+    throw new Error(`${name}: body text contrast must be at least 4.5:1`);
+  }
+  return noColor ? { name } : base;
 }
 
 export const ThemeContext = createContext<Theme>(themes.quiet);

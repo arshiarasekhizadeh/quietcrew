@@ -3,13 +3,28 @@
   "version": "0.1.0",
   "description": "One calm terminal where all your AI agents work as a team.",
   "type": "module",
-  "private": true,
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/arshiarasekhizadeh/quietcrew.git"
+  },
+  "homepage": "https://github.com/arshiarasekhizadeh/quietcrew#readme",
+  "keywords": ["ai", "agents", "acp", "terminal", "tui"],
+  "files": [
+    "src",
+    "test/fake-agent.ts",
+    "examples",
+    "README.md",
+    "LICENSE"
+  ],
+  "os": ["linux", "darwin"],
   "bin": {
     "quietcrew": "src/index.tsx",
     "qc": "src/index.tsx"
   },
   "scripts": {
     "demo": "bun src/index.tsx --demo",
+    "demo:smoke": "bun scripts/smoke-demo.tsx",
     "probe": "bun scripts/probe.ts",
     "probe:engine": "bun scripts/live-engine.ts",
     "test": "bun scripts/test.ts",

@@ -11,6 +11,8 @@ export type ModelsScreenProps = {
   catalog: ModelCatalog;
   onChange(team: AgentRole[]): void;
   onClose(): void;
+  providerFilter?: string;
+  onOverride?(model: ModelChoice, effort?: string): void;
 };
 
 export function allModels(catalog: ModelCatalog): ModelChoice[] {
@@ -24,7 +26,7 @@ export function filterModels(catalog: ModelCatalog, query: string): ModelChoice[
   );
 }
 
-export function ModelsScreen({ team, catalog, onChange, onClose }: ModelsScreenProps) {
+export function ModelsScreen({ team, catalog, onChange, onClose, providerFilter, onOverride }: ModelsScreenProps) {
   const theme = useTheme();
   const [row, setRow] = useState(0);
   const [selected, setSelected] = useState<Set<number>>(new Set());
@@ -33,7 +35,10 @@ export function ModelsScreen({ team, catalog, onChange, onClose }: ModelsScreenP
   const [choosing, setChoosing] = useState(false);
   const [choice, setChoice] = useState(0);
   const [notice, setNotice] = useState("");
-  const matches = useMemo(() => filterModels(catalog, search), [catalog, search]);
+  const matches = useMemo(
+    () => filterModels(catalog, search).filter((model) => !providerFilter || model.provider === providerFilter),
+    [catalog, search, providerFilter],
+  );
   const active = team[row] ?? team[0];
 
   function targets(index: number): number[] {
@@ -41,6 +46,11 @@ export function ModelsScreen({ team, catalog, onChange, onClose }: ModelsScreenP
   }
 
   function chooseModel(model: ModelChoice): void {
+    if (onOverride) {
+      onOverride(model);
+      onClose();
+      return;
+    }
     const changed = team.map((agent, index) =>
       targets(row).includes(index)
         ? { ...agent, provider: model.provider, model: model.id, effort: model.efforts.includes(agent.effort) ? agent.effort : (model.efforts[0] ?? agent.effort) }
@@ -57,6 +67,11 @@ export function ModelsScreen({ team, catalog, onChange, onClose }: ModelsScreenP
     const efforts = model?.efforts ?? [active.effort];
     const current = Math.max(0, efforts.indexOf(active.effort));
     const effort = efforts[(current + direction + efforts.length) % efforts.length] ?? active.effort;
+    if (onOverride) {
+      const modelChoice = model ?? { provider: active.provider, id: active.model, efforts };
+      onOverride(modelChoice, effort);
+      return;
+    }
     onChange(team.map((agent, index) => targets(row).includes(index) ? { ...agent, effort } : agent));
   }
 

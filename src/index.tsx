@@ -10,6 +10,7 @@ import { FirstRunScreen } from "./ui/FirstRunScreen.tsx";
 import { getTheme } from "./ui/theme.ts";
 import { ConfigLoader } from "./config.ts";
 import { doctorReport, firstRunSetup } from "./providers.ts";
+import { LiveBackend } from "./live.ts";
 
 const version = "0.1.0";
 const help = `quietcrew ${version}
@@ -69,7 +70,35 @@ async function main(): Promise<void> {
       console.log(result.saved ? "Quietcrew setup saved. Run quietcrew again to open your crew." : "Setup cancelled; no files were saved.");
       return;
     }
-    console.log("Setup found. The live workspace UI is being connected in M5; quietcrew --demo is available now.");
+    const backend = await LiveBackend.start(process.cwd());
+    const theme = getTheme(config.theme);
+    const renderer = await createCliRenderer({
+      exitOnCtrlC: false,
+      targetFps: 30,
+      backgroundColor: theme.background,
+    });
+    let closing = false;
+    const close = () => {
+      if (closing) return;
+      closing = true;
+      renderer.destroy();
+      void backend.dispose();
+    };
+    process.once("SIGTERM", close);
+    process.once("SIGHUP", close);
+    process.once("uncaughtException", (error) => {
+      close();
+      console.error(error instanceof Error ? error.message : String(error));
+    });
+    createRoot(renderer).render(
+      <App
+        backend={backend}
+        projectName={basename(process.cwd())}
+        branch="live"
+        initialTheme={config.theme}
+        onExit={close}
+      />,
+    );
     return;
   }
 

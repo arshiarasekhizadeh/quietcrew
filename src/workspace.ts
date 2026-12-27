@@ -1,6 +1,7 @@
 import { copyFile, mkdir, readFile, readdir, symlink, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
-import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import type { StoredRun } from "./store.ts";
 import { homedir } from "node:os";
 
 export type WorkspaceMode = "worktree" | "shared";
@@ -86,6 +87,19 @@ export class WorktreeRun {
     return run;
   }
 
+  static open(stored: StoredRun): WorktreeRun {
+    const stateRoot = dirname(dirname(stored.mainPath));
+    const run = new WorktreeRun(stored.cwd, stored.id, stateRoot);
+    (run.originalBranch as string) = stored.originalBranch;
+    (run.originalCommit as string) = stored.originalCommit;
+    (run.dirtyAtStart as boolean) = false;
+    for (const task of stored.tasks) {
+      run.taskBranches.set(task.id, task.branch);
+      run.taskPaths.set(task.id, task.path);
+    }
+    return run;
+  }
+
   async createTask(id: string, files: ProjectFiles = {}): Promise<string> {
     if (!/^t[0-9]+$/.test(id)) throw new Error("Invalid task id");
     if (this.taskPaths.has(id)) throw new Error(`Task ${id} already has a worktree`);
@@ -101,6 +115,18 @@ export class WorktreeRun {
 
   async finishRead(id: string): Promise<void> {
     this.taskPath(id);
+  }
+
+  async saveAttempt(id: string, attempt: number): Promise<void> {
+    const path = this.taskPath(id);
+    const branch = this.taskBranch(id);
+    await mustGit(path, ["add", "-A"]);
+    if ((await git(path, ["diff", "--cached", "--quiet"])).code !== 0) {
+      await mustGit(path, ["commit", "-m", `quietcrew: partial ${id} attempt ${attempt}`]);
+    }
+    await mustGit(path, ["branch", "-f", `${branch}-attempt${attempt}`, branch]);
+    await mustGit(path, ["reset", "--hard", this.mainBranch]);
+    await mustGit(path, ["clean", "-fd"]);
   }
 
   async finishEdit(

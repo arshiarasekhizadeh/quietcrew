@@ -1,5 +1,5 @@
 import { demoModelCatalog } from "../../src/demo.ts";
-import type { Backend, ConnectionInfo, ModelCatalog, UsageLimit } from "../../src/ui/types.ts";
+import type { Backend, ConnectionInfo, ModelCatalog, PermissionPresentation, UsageLimit } from "../../src/ui/types.ts";
 
 export class TestBackend implements Backend {
   reply = "Hello from the fake agent.";
@@ -7,6 +7,12 @@ export class TestBackend implements Backend {
   cancelled = false;
   disposed = false;
   usage?: () => Promise<UsageLimit[]>;
+  run?: Backend["run"];
+  diff?: Backend["diff"];
+  apply?: Backend["apply"];
+  discard?: Backend["discard"];
+  summarize?: Backend["summarize"];
+  permissionHandler?: (request: PermissionPresentation) => void;
   private waiting?: { resolve(value: string): void };
 
   constructor(reply?: string) {
@@ -48,6 +54,10 @@ export class TestBackend implements Backend {
 
   async models(): Promise<ModelCatalog> {
     return demoModelCatalog;
+  }
+
+  setPermissionHandler(handler: (request: PermissionPresentation) => void): void {
+    this.permissionHandler = handler;
   }
 
   async connections(): Promise<ConnectionInfo[]> {

@@ -93,6 +93,7 @@ export class AcpSession {
   private readonly onUpdate?: (notification: SessionNotification) => void;
   private readonly toolCalls = new Map<string, ToolCallUpdate>();
   private readonly waitingPermissions = new Set<() => void>();
+  private readonly permissionToolIds = new Set<string>();
   private readonly stderrLines: string[] = [];
   private readonly stderrPath: string;
   private readonly redactions: string[];
@@ -207,6 +208,11 @@ export class AcpSession {
     return model && model.type === "select" ? selectValues(model) : [];
   }
 
+  get efforts(): string[] {
+    const effort = findConfigOption(this.configOptions, "thought_level");
+    return effort && effort.type === "select" ? selectValues(effort) : [];
+  }
+
   get selectedConfig(): { mode?: string; model?: string; effort?: string } {
     const mode = findConfigOption(this.configOptions, "mode");
     const model = findConfigOption(this.configOptions, "model");
@@ -278,10 +284,14 @@ export class AcpSession {
   }
 
   async prompt(text: string): Promise<PromptResponse> {
+    return this.promptContent([{ type: "text", text }]);
+  }
+
+  async promptContent(prompt: acp.ContentBlock[]): Promise<PromptResponse> {
     if (!this.sessionId) throw new Error("Create the ACP session first");
     return this.agent.request(acp.methods.agent.session.prompt, {
       sessionId: this.sessionId,
-      prompt: [{ type: "text", text }],
+      prompt,
     });
   }
 
@@ -309,6 +319,10 @@ export class AcpSession {
     ]);
     if (!exited) await terminateGroup(this.process);
     await this.stderrWrite;
+  }
+
+  wasPermissionRequested(toolCallId: string): boolean {
+    return this.permissionToolIds.has(toolCallId);
   }
 
   lastStderrLines(count = 20): string[] {
@@ -342,6 +356,7 @@ export class AcpSession {
     request: RequestPermissionRequest,
     decide: AcpSessionOptions["onPermission"],
   ): Promise<RequestPermissionResponse> {
+    this.permissionToolIds.add(request.toolCall.toolCallId);
     const known = this.toolCalls.get(request.toolCall.toolCallId);
     const merged = { ...known, ...request.toolCall };
     this.toolCalls.set(request.toolCall.toolCallId, merged);

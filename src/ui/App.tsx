@@ -8,11 +8,17 @@ import { ModelsScreen } from "./ModelsScreen.tsx";
 import { UsageScreen } from "./UsageScreen.tsx";
 import { TeamScreen } from "./TeamScreen.tsx";
 import { ConnectionsScreen } from "./ConnectionsScreen.tsx";
-import { builtInThemes, getTheme, ThemeContext } from "./theme.ts";
-import type { AppProps, ChatItem, ModelCatalog, Plan, AgentStatus, UsageLimit, ConnectionInfo } from "./types.ts";
+import { DiffScreen } from "./DiffScreen.tsx";
+import { RunsScreen } from "./RunsScreen.tsx";
+import { WorkflowsScreen } from "./WorkflowsScreen.tsx";
+import { DirtyWorkspaceError } from "../live.ts";
+import type { StoredRun } from "../store.ts";
+import { builtInThemes, customThemePath, getTheme, loadCustomTheme, ThemeContext } from "./theme.ts";
+import { watch as watchFile } from "node:fs";
+import type { AppProps, ChatItem, ModelCatalog, Plan, AgentStatus, UsageLimit, ConnectionInfo, PermissionPresentation } from "./types.ts";
 import type { ScheduledTask } from "../scheduler.ts";
 
-type Screen = "chat" | "models" | "usage" | "team" | "connections" | "menu";
+type Screen = "chat" | "models" | "usage" | "team" | "connections" | "diff" | "runs" | "workflows" | "menu";
 
 export function lastPlan(reply: string): { plan?: Plan; summary: string; error?: string } {
   const blocks = [...reply.matchAll(/```quietcrew-plan\s*\n([\s\S]*?)```/g)];
@@ -36,6 +42,9 @@ const menuItems = [
   { id: "usage", label: "View usage limits" },
   { id: "team", label: "Edit team" },
   { id: "connections", label: "Assign connections" },
+  { id: "diff", label: "Review current diff" },
+  { id: "runs", label: "Unfinished runs" },
+  { id: "workflows", label: "Saved workflows" },
   { id: "sidebar", label: "Toggle team sidebar" },
   { id: "theme", label: "Preview next theme" },
   { id: "stop", label: "Stop coordinator" },
@@ -52,11 +61,19 @@ export function App({
   const dimensions = useTerminalDimensions();
   const [screen, setScreen] = useState<Screen>("chat");
   const [themeName, setThemeName] = useState(initialTheme);
-  const [team, setTeam] = useState(demoTeam.map((agent) => ({ ...agent })));
+  const [customTheme, setCustomTheme] = useState<ReturnType<typeof getTheme>>();
+  const [team, setTeam] = useState(() => backend.team?.() ?? demoTeam.map((agent) => ({ ...agent })));
   const [catalog, setCatalog] = useState<ModelCatalog>({});
   const [usage, setUsage] = useState<UsageLimit[]>([]);
   const [connections, setConnections] = useState<ConnectionInfo[]>([]);
   const [connectionAgent, setConnectionAgent] = useState(0);
+  const [permission, setPermission] = useState<PermissionPresentation>();
+  const [permissionFocused, setPermissionFocused] = useState(false);
+  const [permissionCreatedAt, setPermissionCreatedAt] = useState(0);
+  const [diff, setDiff] = useState("");
+  const [runs, setRuns] = useState<StoredRun[]>([]);
+  const [workflows, setWorkflows] = useState<string[]>([]);
+  const [continueDirty, setContinueDirty] = useState(false);
   const [messages, setMessages] = useState<ChatItem[]>([
     { id: 0, author: "lead", text: "What should we make together? Type add for a small demo plan." },
   ]);
@@ -68,6 +85,8 @@ export function App({
   const [planFocused, setPlanFocused] = useState(false);
   const [planCreatedAt, setPlanCreatedAt] = useState(0);
   const [planTools, setPlanTools] = useState(false);
+  const [planTask, setPlanTask] = useState(0);
+  const [editingPlanTask, setEditingPlanTask] = useState(false);
   const [notice, setNotice] = useState<string>();
   const [sidebarVisible, setSidebarVisible] = useState(true);
   const [menuRow, setMenuRow] = useState(0);
@@ -75,14 +94,62 @@ export function App({
   const messageId = useRef(1);
   const runId = useRef(0);
   const quitStarted = useRef(0);
+  const permissionRef = useRef<PermissionPresentation | undefined>(undefined);
+  const permissionQueue = useRef<PermissionPresentation[]>([]);
+  const notifiedTasks = useRef(new Set<string>());
   const streamText = useRef("");
   const streamTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const theme = getTheme(themeName);
+  const theme = customTheme ?? getTheme(themeName);
+
+  useEffect(() => {
+    if (builtInThemes.includes(themeName as (typeof builtInThemes)[number])) {
+      setCustomTheme(undefined);
+      return;
+    }
+    const reload = () => loadCustomTheme(themeName).then(setCustomTheme).catch((error: unknown) => {
+      setNotice(error instanceof Error ? error.message : String(error));
+    });
+    void reload();
+    const watcher = watchFile(customThemePath(themeName), { persistent: false }, () => void reload());
+    return () => watcher.close();
+  }, [themeName]);
 
   useEffect(() => {
     void backend.models().then(setCatalog).catch((error: unknown) => {
       setNotice(error instanceof Error ? error.message : String(error));
     });
+  }, [backend]);
+
+  const teamSignature = JSON.stringify(team.map((agent) => [agent.name, agent.provider, agent.model, agent.effort, agent.access, agent.fallback, agent.use, agent.instructions]));
+  useEffect(() => {
+    if (backend.updateTeam) void backend.updateTeam(team).catch((error: unknown) => setNotice(error instanceof Error ? error.message : String(error)));
+  }, [backend, teamSignature]);
+
+  useEffect(() => {
+    if (backend.setTheme) void backend.setTheme(themeName).catch(() => undefined);
+  }, [backend, themeName]);
+
+  useEffect(() => {
+    backend.setPermissionHandler?.(presentPermission);
+    backend.setEventHandler?.((text) => addMessage("quietcrew", text));
+    for (const agent of backend.projectApprovals?.() ?? []) {
+      presentPermission({
+        id: `project-${agent.hash}`,
+        title: `Trust project agent ${agent.name}?`,
+        command: agent.instructions,
+        canRun: false,
+        respond: (choice) => {
+          if (choice !== "deny" && backend.approveProject) {
+            void backend.approveProject(agent).then(() => setTeam(backend.team?.() ?? team));
+          }
+        },
+      });
+    }
+    if (backend.runs) void backend.runs().then((unfinished) => {
+      setRuns(unfinished);
+      if (unfinished.length) setNotice(`${unfinished.length} unfinished run(s) · ctrl+k runs to review or discard`);
+    });
+    if (backend.workflows) void backend.workflows().then(setWorkflows);
   }, [backend]);
 
   useEffect(() => {
@@ -104,6 +171,33 @@ export function App({
   useEffect(() => () => {
     if (streamTimer.current) clearTimeout(streamTimer.current);
   }, []);
+
+  function presentPermission(request: PermissionPresentation): void {
+    if (permissionRef.current) {
+      permissionQueue.current.push(request);
+      return;
+    }
+    permissionRef.current = request;
+    const createdAt = Date.now();
+    setPermission(request);
+    setPermissionCreatedAt(createdAt);
+    setNow(createdAt);
+    setPermissionFocused(shouldFocusPlan(inputRef.current));
+    setNotice(shouldFocusPlan(inputRef.current) ? undefined : "tab to answer");
+    setScreen("chat");
+    setTimeout(() => setNow(Date.now()), 410);
+  }
+
+  function answerPermission(choice: "allow" | "run" | "deny"): void {
+    const current = permissionRef.current;
+    if (!current) return;
+    current.respond(choice);
+    permissionRef.current = undefined;
+    setPermission(undefined);
+    setPermissionFocused(false);
+    const next = permissionQueue.current.shift();
+    if (next) presentPermission(next);
+  }
 
   function addMessage(author: ChatItem["author"], text: string): void {
     if (!text) return;
@@ -164,6 +258,8 @@ export function App({
       if (parsed.plan) {
         const createdAt = Date.now();
         setPlan(parsed.plan);
+        setPlanTask(0);
+        setEditingPlanTask(false);
         setPlanCreatedAt(createdAt);
         setNow(createdAt);
         setPlanFocused(shouldFocusPlan(inputRef.current));
@@ -201,6 +297,37 @@ export function App({
   }
 
   function updateScheduledTasks(tasks: ScheduledTask[]): void {
+    for (const task of tasks) {
+      const key = `${task.id}:${task.attempt}:${task.state}`;
+      if (task.state === "needs-you" && task.reason === "limit" && !notifiedTasks.current.has(key)) {
+        notifiedTasks.current.add(key);
+        presentPermission({
+          id: `limit-${key}`,
+          title: `${task.agent} reached its usage limit`,
+          command: "enter fallback agent   r retry   d skip this task",
+          canRun: true,
+          respond: (choice) => {
+            if (choice === "allow") void backend.fallback?.(task.id);
+            else if (choice === "run") void backend.retry?.(task.id);
+            else void backend.skip?.(task.id);
+          },
+        });
+      }
+      if (["failed", "conflict"].includes(task.state) && !notifiedTasks.current.has(key)) {
+        notifiedTasks.current.add(key);
+        presentPermission({
+          id: `recovery-${key}`,
+          title: `${task.title} ${task.state}`,
+          command: `${task.error ?? "Task failed"}\n\nenter retry   r skip   d stop run · ctrl+g changes the agent before retry`,
+          canRun: true,
+          respond: (choice) => {
+            if (choice === "allow") void backend.retry?.(task.id);
+            else if (choice === "run") void backend.skip?.(task.id);
+            else void backend.cancel();
+          },
+        });
+      }
+    }
     setTeam((current) => current.map((agent) => {
       const assigned = tasks.filter((task) => task.agent === agent.name);
       const active = assigned.find((task) => task.state === "running" || task.state === "needs-you") ?? assigned.at(-1);
@@ -231,10 +358,22 @@ export function App({
     }
     addMessage("quietcrew", `Plan approved: ${approved.title}`);
     try {
-      const tasks = await backend.run(approved, updateScheduledTasks);
+      const tasks = await backend.run(approved, updateScheduledTasks, continueDirty);
+      setContinueDirty(false);
       const done = tasks.filter((task) => task.state === "done").length;
-      addMessage("lead", `${done} of ${tasks.length} tasks finished. Review the results when ready.`);
+      const summary = await backend.summarize?.();
+      addMessage("lead", summary || `${done} of ${tasks.length} tasks finished. Review the results when ready.`);
+      if (backend.diff) {
+        setDiff(await backend.diff());
+        setScreen("diff");
+      }
+      if (backend.runs) setRuns(await backend.runs());
     } catch (error) {
+      if (error instanceof DirtyWorkspaceError) {
+        setPlan(approved);
+        setContinueDirty(true);
+        setPlanFocused(true);
+      }
       setNotice(error instanceof Error ? error.message : String(error));
     }
   }
@@ -255,6 +394,15 @@ export function App({
     if (id === "usage") setScreen("usage");
     if (id === "team") setScreen("team");
     if (id === "connections") setScreen("connections");
+    if (id === "diff") setScreen("diff");
+    if (id === "runs") {
+      if (backend.runs) void backend.runs().then(setRuns);
+      setScreen("runs");
+    }
+    if (id === "workflows") {
+      if (backend.workflows) void backend.workflows().then(setWorkflows);
+      setScreen("workflows");
+    }
     if (id === "sidebar") {
       setSidebarVisible((visible) => !visible);
       setScreen("chat");
@@ -299,9 +447,10 @@ export function App({
       setScreen("chat");
       return;
     }
-    if (["models", "usage", "team", "connections"].includes(screen)) return;
+    if (["models", "usage", "team", "connections", "diff", "runs", "workflows"].includes(screen)) return;
     if (matchesKey(event, keys.models)) {
       event.preventDefault();
+      setEditingPlanTask(false);
       setScreen("models");
       return;
     }
@@ -333,7 +482,27 @@ export function App({
     if (matchesKey(event, keys.back)) {
       event.preventDefault();
       setPlanFocused(false);
+      setPermissionFocused(false);
       setScreen("chat");
+      return;
+    }
+    if (permission) {
+      if (matchesKey(event, keys.focus)) {
+        event.preventDefault();
+        setPermissionFocused(true);
+        setNotice(undefined);
+      } else if (canUsePlanKeys(permissionFocused, permissionCreatedAt)) {
+        if (matchesKey(event, keys.approve)) {
+          event.preventDefault();
+          answerPermission("allow");
+        } else if (event.sequence === "r" && permission.canRun) {
+          event.preventDefault();
+          answerPermission("run");
+        } else if (event.sequence === "d") {
+          event.preventDefault();
+          answerPermission("deny");
+        }
+      }
       return;
     }
     if (!plan) return;
@@ -341,6 +510,12 @@ export function App({
       event.preventDefault();
       setPlanFocused(true);
       setNotice(undefined);
+      return;
+    }
+    if (planFocused && (matchesKey(event, keys.up) || matchesKey(event, keys.down))) {
+      event.preventDefault();
+      const direction = matchesKey(event, keys.up) ? -1 : 1;
+      setPlanTask((current) => Math.max(0, Math.min(plan.tasks.length - 1, current + direction)));
       return;
     }
     if (!canUsePlanKeys(planFocused, planCreatedAt)) return;
@@ -356,11 +531,21 @@ export function App({
       event.preventDefault();
       updateInput("Edit plan: ");
       setPlanFocused(false);
+    } else if (event.sequence === "w") {
+      event.preventDefault();
+      if (backend.saveWorkflow) {
+        const name = plan.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+        void backend.saveWorkflow(name, plan).then(() => {
+          setNotice(`Saved workflow ${name}`);
+          if (backend.workflows) void backend.workflows().then(setWorkflows);
+        });
+      }
     } else if (matchesKey(event, keys.tools)) {
       event.preventDefault();
       setPlanTools((visible) => !visible);
     } else if (matchesKey(event, keys.model)) {
       event.preventDefault();
+      setEditingPlanTask(true);
       setScreen("models");
     }
   });
@@ -373,7 +558,23 @@ export function App({
             <text fg={theme.warn}>make the window larger</text>
           </box>
         ) : screen === "models" ? (
-          <ModelsScreen team={team} catalog={catalog} onChange={setTeam} onClose={() => setScreen("chat")} />
+          <ModelsScreen
+            team={team}
+            catalog={catalog}
+            onChange={setTeam}
+            providerFilter={editingPlanTask && plan ? team.find((agent) => agent.name === plan.tasks[planTask]?.agent)?.provider : undefined}
+            onOverride={editingPlanTask && plan ? (model, effort) => {
+              setPlan((current) => current ? {
+                ...current,
+                tasks: current.tasks.map((task, index) => index === planTask ? {
+                  ...task,
+                  model: model.id,
+                  effort: effort ?? model.efforts[0] ?? task.effort,
+                } : task),
+              } : current);
+            } : undefined}
+            onClose={() => { setEditingPlanTask(false); setScreen("chat"); }}
+          />
         ) : screen === "usage" ? (
           <UsageScreen usage={usage} />
         ) : screen === "team" ? (
@@ -394,6 +595,48 @@ export function App({
             }}
             onClose={() => setScreen("team")}
           />
+        ) : screen === "diff" ? (
+          <DiffScreen
+            diff={diff}
+            onApply={async () => {
+              await backend.apply?.();
+              setNotice("Result staged for your commit");
+              setScreen("chat");
+            }}
+            onDiscard={async () => {
+              await backend.discard?.();
+              setNotice("Run discarded");
+              setScreen("chat");
+              if (backend.runs) setRuns(await backend.runs());
+            }}
+            onClose={() => setScreen("chat")}
+          />
+        ) : screen === "runs" ? (
+          <RunsScreen
+            runs={runs}
+            onReview={async (run) => {
+              await backend.openRun?.(run);
+              if (backend.diff) setDiff(await backend.diff());
+              setScreen("diff");
+            }}
+            onClose={() => setScreen("chat")}
+          />
+        ) : screen === "workflows" ? (
+          <WorkflowsScreen
+            names={workflows}
+            onLoad={async (name) => {
+              const loaded = await backend.loadWorkflow?.(name);
+              if (loaded) {
+                const createdAt = Date.now();
+                setPlan(loaded);
+                setPlanCreatedAt(createdAt);
+                setNow(createdAt);
+                setPlanFocused(shouldFocusPlan(inputRef.current));
+                setScreen("chat");
+              }
+            }}
+            onClose={() => setScreen("chat")}
+          />
         ) : screen === "menu" ? (
           <box flexDirection="column" padding={2}>
             <text fg={theme.text} marginBottom={2}>Quietcrew menu</text>
@@ -412,9 +655,13 @@ export function App({
             usage={usage}
             messages={messages}
             plan={plan}
+            permission={permission}
+            permissionFocused={permissionFocused}
+            permissionCreatedAt={permissionCreatedAt}
             planFocused={planFocused}
             planCreatedAt={planCreatedAt}
             planTools={planTools}
+            planTask={planTask}
             input={input}
             pending={pending}
             notice={notice}

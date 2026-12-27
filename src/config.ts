@@ -119,6 +119,37 @@ export class ConfigLoader {
     };
   }
 
+  async updateNested(section: "mcp" | "tools", name: string, value: unknown): Promise<QuietcrewConfig> {
+    if (!this.current) throw new Error("Load a valid config before editing it");
+    if (!/^[a-z][a-z0-9-]*$/.test(name)) throw new Error(`Invalid ${section} name ${name}`);
+    const encoded = JSON.stringify(value);
+    const lines = this.source.split("\n");
+    const entry = new RegExp(`^(  ${name}:).*$`);
+    let replaced = false;
+    for (let index = 0; index < lines.length; index += 1) {
+      if (entry.test(lines[index] ?? "")) {
+        lines[index] = `  ${name}: ${encoded}`;
+        replaced = true;
+        break;
+      }
+    }
+    if (!replaced) {
+      const sectionLine = lines.findIndex((line) => new RegExp(`^${section}:`).test(line));
+      if (sectionLine >= 0) {
+        lines[sectionLine] = `${section}:`;
+        lines.splice(sectionLine + 1, 0, `  ${name}: ${encoded}`);
+      } else {
+        lines.push(`${section}:`, `  ${name}: ${encoded}`);
+      }
+    }
+    const updated = lines.join("\n");
+    const config = parseConfig(updated, this.file);
+    await atomicWrite(this.file, updated);
+    this.source = updated;
+    this.current = config;
+    return config;
+  }
+
   async update(patch: Record<string, string | number | boolean>): Promise<QuietcrewConfig> {
     if (!this.current) throw new Error("Load a valid config before editing it");
     const updated = updateYamlScalars(this.source, patch);
@@ -222,6 +253,12 @@ async function agentFiles(directory: string, project: boolean, globalNames?: Set
   return agents;
 }
 
+export async function projectAgentApproved(agent: AgentConfig, stateRoot = configPaths().state): Promise<boolean> {
+  const file = join(stateRoot, "project-agents.json");
+  const approvals = JSON.parse(await readFile(file, "utf8").catch(() => "{}")) as Record<string, string>;
+  return approvals[agent.path] === agent.hash;
+}
+
 export async function approveProjectAgent(agent: AgentConfig, stateRoot = configPaths().state): Promise<boolean> {
   const file = join(stateRoot, "project-agents.json");
   const approvals = JSON.parse(await readFile(file, "utf8").catch(() => "{}")) as Record<string, string>;
@@ -230,6 +267,25 @@ export async function approveProjectAgent(agent: AgentConfig, stateRoot = config
   approvals[key] = agent.hash;
   await atomicWrite(file, `${JSON.stringify(approvals, null, 2)}\n`);
   return true;
+}
+
+export async function updateAgentFile(agent: AgentConfig): Promise<void> {
+  const source = await readFile(agent.path, "utf8");
+  const match = source.match(/^(---\r?\n)([\s\S]*?)(\r?\n---\r?\n?)([\s\S]*)$/);
+  if (!match) throw new Error(`${agent.path}: cannot safely update frontmatter`);
+  let frontmatter = updateYamlScalars(match[2] ?? "", {
+    provider: agent.provider,
+    access: agent.access,
+    ...(agent.model ? { model: agent.model } : {}),
+    ...(agent.effort ? { effort: agent.effort } : {}),
+    ...(agent.fallback ? { fallback: agent.fallback } : {}),
+  });
+  if (!agent.fallback) frontmatter = frontmatter.replace(/^fallback:.*(?:\r?\n|$)/m, "");
+  const use = `use: [${agent.use.join(", ")}]`;
+  frontmatter = /^use:.*$/m.test(frontmatter)
+    ? frontmatter.replace(/^use:.*$/m, use)
+    : `${frontmatter.trimEnd()}\n${use}\n`;
+  await atomicWrite(agent.path, `${match[1]}${frontmatter}${match[3]}${agent.instructions}`);
 }
 
 export async function saveInitialConfig(
