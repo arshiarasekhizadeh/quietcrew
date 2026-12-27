@@ -14,9 +14,10 @@ export type ProviderDefinition = {
   name: ProviderName;
   executable: string;
   start: (adapterDirectory: string) => string[];
-  environment: (executable: string) => Record<string, string>;
+  environment: (executable: string, cwd: string) => Record<string, string>;
   requiredMode: string;
   skipModeSet?: boolean;
+  runsCommandsWithoutAsking?: boolean;
   loginCommand: string;
 };
 
@@ -39,18 +40,22 @@ export const OPENCODE_CONFIG = {
   },
 } as const;
 
-export const CODEX_CONFIG = {
-  approval_policy: "untrusted",
-  approvals_reviewer: "user",
-  sandbox_mode: "workspace-write",
-} as const;
+export function codexConfig(cwd: string) {
+  return {
+    approvals_reviewer: "user",
+    sandbox_mode: "workspace-write",
+    projects: {
+      [cwd]: { trust_level: "untrusted" },
+    },
+  } as const;
+}
 
 export const providers: Record<ProviderName, ProviderDefinition> = {
   claude: {
     name: "claude",
     executable: "claude",
     start: (adapters) => [join(adapters, "node_modules/.bin/claude-agent-acp")],
-    environment: (executable) => ({ CLAUDE_CODE_EXECUTABLE: executable }),
+    environment: (executable, _cwd) => ({ CLAUDE_CODE_EXECUTABLE: executable }),
     requiredMode: "default",
     loginCommand: "claude auth login",
   },
@@ -58,9 +63,9 @@ export const providers: Record<ProviderName, ProviderDefinition> = {
     name: "codex",
     executable: "codex",
     start: (adapters) => [join(adapters, "node_modules/.bin/codex-acp")],
-    environment: (executable) => ({
+    environment: (executable, cwd) => ({
       CODEX_PATH: executable,
-      CODEX_CONFIG: JSON.stringify(CODEX_CONFIG),
+      CODEX_CONFIG: JSON.stringify(codexConfig(cwd)),
     }),
     requiredMode: "workspace-write",
     skipModeSet: true,
@@ -72,6 +77,7 @@ export const providers: Record<ProviderName, ProviderDefinition> = {
     start: () => ["agy", "acp"],
     environment: () => ({}),
     requiredMode: "default",
+    runsCommandsWithoutAsking: true,
     loginCommand: "agy login",
   },
   opencode: {
@@ -158,13 +164,14 @@ export async function adapterMinimums(directory = adapterDirectory()): Promise<{
 export function providerCommand(
   name: ProviderName,
   adapters = adapterDirectory(),
+  cwd: string,
 ): { command: string[]; env: Record<string, string> } {
   const definition = providers[name];
   const executable = Bun.which(definition.executable);
   if (!executable) throw new Error(`${definition.executable} is not installed`);
   return {
     command: definition.start(adapters),
-    env: definition.environment(executable),
+    env: definition.environment(executable, cwd),
   };
 }
 
@@ -188,6 +195,21 @@ export function apiKeyWarnings(env = process.env): string[] {
   return ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CODEX_API_KEY"]
     .filter((key) => Boolean(env[key]))
     .map((key) => `${key} is set: usage may be billed to that key instead of the subscription`);
+}
+
+export function assertProviderAccess(
+  name: ProviderName | (string & {}),
+  access: "read" | "edit",
+  allowUnsupervised = false,
+): void {
+  const unsupervised = providerNames.includes(name as ProviderName)
+    ? providers[name as ProviderName].runsCommandsWithoutAsking === true
+    : true;
+  if (access === "edit" && unsupervised && !allowUnsupervised) {
+    throw new Error(
+      `${name} runs commands without asking; edit tasks require allow_unsupervised: true`,
+    );
+  }
 }
 
 export function versionAtLeast(actual: string, minimum: string): boolean {

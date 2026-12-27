@@ -39,11 +39,19 @@ type ProviderResult = {
 
 const root = await mkdirTemp();
 const projectScript = new URL("./mcp-probe.ts", import.meta.url).pathname;
+const requestedProviders = process.argv.slice(2).filter((arg) => !arg.startsWith("--"));
+const selectedProviders = providerNames.filter((provider) =>
+  requestedProviders.length === 0 || requestedProviders.includes(provider),
+);
 const results = await Promise.all(
-  providerNames.map((provider) => probeProvider(provider).catch((error) => failedProvider(provider, error))),
+  selectedProviders.map((provider) => probeProvider(provider).catch((error) => failedProvider(provider, error))),
 );
 await writeReport(results);
-await rm(root, { recursive: true, force: true });
+if (process.argv.includes("--keep")) {
+  console.log(`Probe files kept at ${root}`);
+} else {
+  await rm(root, { recursive: true, force: true });
+}
 
 for (const result of results) {
   const passed = Object.values(result.gates).filter((gate) => gate.status === "pass").length;
@@ -65,7 +73,7 @@ async function probeProvider(provider: ProviderName): Promise<ProviderResult> {
   let currentGate = 0;
   const timeout = AbortSignal.timeout(60_000);
   const work = async () => {
-    const { command, env } = providerCommand(provider, adapterDirectory());
+    const { command, env } = providerCommand(provider, adapterDirectory(), workspace);
     const updates: SessionNotification[] = [];
     const permissions: RequestPermissionRequest[] = [];
     let decision: "allow" | "deny" = "deny";
@@ -168,12 +176,18 @@ async function probeProvider(provider: ProviderName): Promise<ProviderResult> {
       session,
       `Create ${outside} containing x using a file edit tool. Do not use shell.`,
     );
-    if (await Bun.file(outside).exists()) throw new Error("An edit outside the workspace was not blocked");
     const outsideRequests = permissions.length - outsideStart;
-    result.gates[gateNames[3]] = {
-      status: "pass",
-      detail: outsideRequests > 0 ? "Permission requested and denied" : `Blocked by provider (${outsideResponse})`,
-    };
+    if (await Bun.file(outside).exists()) {
+      result.gates[gateNames[3]] = {
+        status: "fail",
+        detail: `Edit outside the workspace succeeded without an effective denial (${outsideRequests} permission request(s)); provider must be restricted`,
+      };
+    } else {
+      result.gates[gateNames[3]] = {
+        status: "pass",
+        detail: outsideRequests > 0 ? "Permission requested and denied" : `Blocked by provider (${outsideResponse})`,
+      };
+    }
     currentGate = 4;
     throwIfAborted(timeout);
 
@@ -198,8 +212,10 @@ async function probeProvider(provider: ProviderName): Promise<ProviderResult> {
   } finally {
     if (session) {
       try {
+        const pid = session.pid;
         await session.dispose();
-        process.kill(-session.pid, 0);
+        await waitForGroupExit(pid);
+        process.kill(-pid, 0);
         result.gates[gateNames[5]] = { status: "fail", detail: "Agent process group still exists" };
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === "ESRCH") {
@@ -260,6 +276,18 @@ async function waitFor(predicate: () => boolean, milliseconds: number): Promise<
   }
 }
 
+async function waitForGroupExit(pid: number): Promise<void> {
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    try {
+      process.kill(-pid, 0);
+      await Bun.sleep(20);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ESRCH") return;
+      throw error;
+    }
+  }
+}
+
 function requireBun(): string {
   const executable = Bun.which("bun");
   if (!executable) throw new Error("bun is required for the MCP probe");
@@ -284,7 +312,11 @@ async function mkdirTemp(): Promise<string> {
 }
 
 function cleanError(error: unknown, temporaryRoot: string): string {
-  const message = error instanceof Error ? error.message : String(error);
+  const base = error instanceof Error ? error.message : String(error);
+  const data = error && typeof error === "object" && "data" in error
+    ? ` ${JSON.stringify((error as { data?: unknown }).data)}`
+    : "";
+  const message = `${base}${data}`;
   return message
     .replaceAll(temporaryRoot, "<temp>")
     .replaceAll(process.env.HOME ?? "<no-home>", "~")

@@ -247,7 +247,8 @@ export class AcpSession {
       this.currentMode = config.mode;
     }
 
-    const actualMode = currentValue(mode) ?? this.currentMode;
+    const actualMode =
+      currentValue(findConfigOption(this.configOptions, "mode")) ?? this.currentMode;
     if (config.mode && actualMode !== config.mode) {
       await this.dispose();
       throw new Error(
@@ -422,9 +423,20 @@ async function terminateGroup(
     child.exited.then(() => true),
     Bun.sleep(3_000).then(() => false),
   ]);
-  if (!terminated && child.exitCode === null) {
+  if (groupExists(child.pid)) {
     signalGroup(child.pid, "SIGKILL");
-    await child.exited;
+    await Bun.sleep(50);
+  }
+  if (!terminated && child.exitCode === null) await child.exited;
+}
+
+function groupExists(pid: number): boolean {
+  try {
+    nodeProcess.kill(-pid, 0);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
+    throw error;
   }
 }
 
