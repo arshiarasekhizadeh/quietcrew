@@ -1,0 +1,32 @@
+{
+  "name": "quietcrew",
+  "version": "0.1.0",
+  "description": "One calm terminal where all your AI agents work as a team.",
+  "type": "module",
+  "private": true,
+  "bin": {
+    "quietcrew": "src/index.tsx",
+    "qc": "src/index.tsx"
+  },
+  "scripts": {
+    "probe": "bun scripts/probe.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "2.16.1",
+    "@modelcontextprotocol/server": "2.4.0",
+    "@opentui/core": "0.9.19",
+    "@opentui/react": "0.9.19",
+    "react": "19.3.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/bun": "1.5.0",
+    "@types/react": "19.3.4",
+    "typescript": "7.1.2"
+  },
+  "engines": {
+    "node": ">=22",
+    "bun": ">=1.3.14"
+  }
+}
