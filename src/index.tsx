@@ -6,7 +6,10 @@ import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import { DemoBackend } from "./demo.ts";
 import { App } from "./ui/App.tsx";
+import { FirstRunScreen } from "./ui/FirstRunScreen.tsx";
 import { getTheme } from "./ui/theme.ts";
+import { ConfigLoader } from "./config.ts";
+import { doctorReport, firstRunSetup } from "./providers.ts";
 
 const version = "0.1.0";
 const help = `quietcrew ${version}
@@ -33,11 +36,40 @@ async function main(): Promise<void> {
     return;
   }
   if (args.has("doctor")) {
-    console.log("Provider doctor arrives with first-run setup in M4. The live M1 report is in docs/providers.md.");
+    console.log((await doctorReport()).join("\n"));
     return;
   }
   if (!args.has("--demo")) {
-    console.log("Quietcrew is in M2 design development. Run quietcrew --demo to try the fake-agent UI.");
+    const loader = new ConfigLoader();
+    const config = await loader.load();
+    if (loader.error) {
+      console.error(loader.error);
+      process.exitCode = 1;
+      return;
+    }
+    if (!config) {
+      let renderer: Awaited<ReturnType<typeof createCliRenderer>> | undefined;
+      const result = await firstRunSetup({
+        confirm: async (team) => {
+          return new Promise<boolean>((resolve) => {
+            void (async () => {
+              renderer = await createCliRenderer({ exitOnCtrlC: false, targetFps: 30 });
+              createRoot(renderer).render(
+                <FirstRunScreen
+                  team={team}
+                  onConfirm={() => resolve(true)}
+                  onCancel={() => resolve(false)}
+                />,
+              );
+            })();
+          });
+        },
+      });
+      renderer?.destroy();
+      console.log(result.saved ? "Quietcrew setup saved. Run quietcrew again to open your crew." : "Setup cancelled; no files were saved.");
+      return;
+    }
+    console.log("Setup found. The live workspace UI is being connected in M5; quietcrew --demo is available now.");
     return;
   }
 

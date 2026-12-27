@@ -1,6 +1,6 @@
 import { AcpSession } from "./acp.ts";
 import { Scheduler, type ScheduledTask } from "./scheduler.ts";
-import type { AgentRole, Backend, ModelCatalog, Plan, UsageLimit } from "./ui/types.ts";
+import type { AgentRole, Backend, ConnectionInfo, ModelCatalog, Plan, UsageLimit } from "./ui/types.ts";
 import { sanitizeText } from "./sanitize.ts";
 
 export const demoModelCatalog: ModelCatalog = {
@@ -135,6 +135,17 @@ export class DemoBackend implements Backend {
 
   async models(): Promise<ModelCatalog> {
     return demoModelCatalog;
+  }
+
+  async connections(): Promise<ConnectionInfo[]> {
+    return [
+      { name: "docs", about: "Demo documentation MCP server", kind: "mcp" },
+      { name: "build", about: "Demo build script", kind: "script" },
+    ];
+  }
+
+  async importConnections(): Promise<ConnectionInfo[]> {
+    return [{ name: "imported-docs", about: "Credential-free imported demo server", kind: "mcp", warning: "Review before enabling" }];
   }
 
   async usage(): Promise<UsageLimit[]> {

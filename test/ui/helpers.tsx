@@ -1,5 +1,5 @@
 import { demoModelCatalog } from "../../src/demo.ts";
-import type { Backend, ModelCatalog, UsageLimit } from "../../src/ui/types.ts";
+import type { Backend, ConnectionInfo, ModelCatalog, UsageLimit } from "../../src/ui/types.ts";
 
 export class TestBackend implements Backend {
   reply = "Hello from the fake agent.";
@@ -48,6 +48,10 @@ export class TestBackend implements Backend {
 
   async models(): Promise<ModelCatalog> {
     return demoModelCatalog;
+  }
+
+  async connections(): Promise<ConnectionInfo[]> {
+    return [{ name: "docs", about: "Test docs", kind: "mcp" }];
   }
 
   async dispose(): Promise<void> {

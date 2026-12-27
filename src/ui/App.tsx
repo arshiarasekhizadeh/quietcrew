@@ -6,11 +6,13 @@ import { canUsePlanKeys, ChatScreen, shouldFocusPlan } from "./ChatScreen.tsx";
 import { keys, matchesKey } from "./keys.ts";
 import { ModelsScreen } from "./ModelsScreen.tsx";
 import { UsageScreen } from "./UsageScreen.tsx";
+import { TeamScreen } from "./TeamScreen.tsx";
+import { ConnectionsScreen } from "./ConnectionsScreen.tsx";
 import { builtInThemes, getTheme, ThemeContext } from "./theme.ts";
-import type { AppProps, ChatItem, ModelCatalog, Plan, AgentStatus, UsageLimit } from "./types.ts";
+import type { AppProps, ChatItem, ModelCatalog, Plan, AgentStatus, UsageLimit, ConnectionInfo } from "./types.ts";
 import type { ScheduledTask } from "../scheduler.ts";
 
-type Screen = "chat" | "models" | "usage" | "menu";
+type Screen = "chat" | "models" | "usage" | "team" | "connections" | "menu";
 
 export function lastPlan(reply: string): { plan?: Plan; summary: string; error?: string } {
   const blocks = [...reply.matchAll(/```quietcrew-plan\s*\n([\s\S]*?)```/g)];
@@ -32,6 +34,8 @@ const menuItems = [
   { id: "chat", label: "Back to chat" },
   { id: "models", label: "Choose models" },
   { id: "usage", label: "View usage limits" },
+  { id: "team", label: "Edit team" },
+  { id: "connections", label: "Assign connections" },
   { id: "sidebar", label: "Toggle team sidebar" },
   { id: "theme", label: "Preview next theme" },
   { id: "stop", label: "Stop coordinator" },
@@ -51,6 +55,8 @@ export function App({
   const [team, setTeam] = useState(demoTeam.map((agent) => ({ ...agent })));
   const [catalog, setCatalog] = useState<ModelCatalog>({});
   const [usage, setUsage] = useState<UsageLimit[]>([]);
+  const [connections, setConnections] = useState<ConnectionInfo[]>([]);
+  const [connectionAgent, setConnectionAgent] = useState(0);
   const [messages, setMessages] = useState<ChatItem[]>([
     { id: 0, author: "lead", text: "What should we make together? Type add for a small demo plan." },
   ]);
@@ -77,6 +83,10 @@ export function App({
     void backend.models().then(setCatalog).catch((error: unknown) => {
       setNotice(error instanceof Error ? error.message : String(error));
     });
+  }, [backend]);
+
+  useEffect(() => {
+    if (backend.connections) void backend.connections().then(setConnections);
   }, [backend]);
 
   useEffect(() => {
@@ -243,6 +253,8 @@ export function App({
     if (id === "chat") setScreen("chat");
     if (id === "models") setScreen("models");
     if (id === "usage") setScreen("usage");
+    if (id === "team") setScreen("team");
+    if (id === "connections") setScreen("connections");
     if (id === "sidebar") {
       setSidebarVisible((visible) => !visible);
       setScreen("chat");
@@ -277,12 +289,17 @@ export function App({
       setScreen("usage");
       return;
     }
+    if (matchesKey(event, keys.team)) {
+      event.preventDefault();
+      setScreen("team");
+      return;
+    }
     if (screen === "usage" && matchesKey(event, keys.back)) {
       event.preventDefault();
       setScreen("chat");
       return;
     }
-    if (screen === "models" || screen === "usage") return;
+    if (["models", "usage", "team", "connections"].includes(screen)) return;
     if (matchesKey(event, keys.models)) {
       event.preventDefault();
       setScreen("models");
@@ -359,6 +376,24 @@ export function App({
           <ModelsScreen team={team} catalog={catalog} onChange={setTeam} onClose={() => setScreen("chat")} />
         ) : screen === "usage" ? (
           <UsageScreen usage={usage} />
+        ) : screen === "team" ? (
+          <TeamScreen
+            team={team}
+            onChange={setTeam}
+            onTools={(index) => { setConnectionAgent(index); setScreen("connections"); }}
+            onClose={() => setScreen("chat")}
+          />
+        ) : screen === "connections" ? (
+          <ConnectionsScreen
+            agent={team[connectionAgent] ?? team[0]!}
+            connections={connections}
+            onChange={(changed) => setTeam((current) => current.map((agent) => agent.name === changed.name ? changed : agent))}
+            onImport={async () => {
+              const imported = await backend.importConnections?.();
+              if (imported) setConnections((current) => [...current, ...imported.filter((item) => !current.some((existing) => existing.name === item.name))]);
+            }}
+            onClose={() => setScreen("team")}
+          />
         ) : screen === "menu" ? (
           <box flexDirection="column" padding={2}>
             <text fg={theme.text} marginBottom={2}>Quietcrew menu</text>

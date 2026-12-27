@@ -2,6 +2,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { AcpSession } from "./acp.ts";
+import { configPaths, saveInitialConfig, parseConfig, ConfigLoader, type AgentConfig, type QuietcrewConfig } from "./config.ts";
 
 export type ProviderUsage = {
   provider: string;
@@ -204,6 +205,118 @@ export async function cliModels(name: ProviderName): Promise<string[]> {
     .filter((line) => line && !/^Fetching\b/i.test(line) && !/^ID\s+/i.test(line))
     .map((line) => line.split("\t")[0] ?? line)
     .filter(Boolean);
+}
+
+export type ProviderCatalog = { models: string[]; effort?: string };
+
+export async function loadProviderCatalog(name: ProviderName, cwd: string): Promise<ProviderCatalog> {
+  const { command, env } = providerCommand(name, adapterDirectory(), cwd, "read");
+  const session = await AcpSession.start({
+    command,
+    cwd,
+    env,
+    stderrPath: join(tmpdir(), `quietcrew-${name}-models.log`),
+    onPermission: () => "deny",
+  });
+  try {
+    await session.listOptions();
+    const models = session.models.length ? session.models : await cliModels(name);
+    return { models, effort: session.selectedConfig.effort };
+  } finally {
+    await session.dispose();
+  }
+}
+
+export function detectInstalledProviders(which = Bun.which): ProviderName[] {
+  return providerNames.filter((name) => Boolean(which(providers[name].executable)));
+}
+
+const teamPreferences = [
+  { name: "lead", provider: "claude" as ProviderName, access: "read" as const, purpose: "Coordinates the crew" },
+  { name: "builder", provider: "codex" as ProviderName, access: "edit" as const, purpose: "General code" },
+  { name: "gameplay", provider: "codex" as ProviderName, access: "edit" as const, purpose: "Game code" },
+  { name: "artist", provider: "antigravity" as ProviderName, access: "edit" as const, purpose: "Shaders, effects and Blender scripts" },
+  { name: "reviewer", provider: "claude" as ProviderName, access: "read" as const, purpose: "Reviews work from other vendors" },
+  { name: "scout", provider: "opencode" as ProviderName, access: "read" as const, purpose: "Research" },
+];
+
+export function proposeTeam(
+  installed: ProviderName[],
+  catalogs: Partial<Record<ProviderName, ProviderCatalog>>,
+): AgentConfig[] {
+  if (!installed.length) return [];
+  return teamPreferences.flatMap((role) => {
+    const provider = installed.includes(role.provider) ? role.provider : installed[0]!;
+    const model = catalogs[provider]?.models[0];
+    if (!model) return [];
+    const unsupervised = providers[provider].runsCommandsWithoutAsking === true;
+    const access = unsupervised ? "read" : role.access;
+    return [{
+      name: role.name,
+      about: role.purpose,
+      provider,
+      model,
+      effort: catalogs[provider]?.effort,
+      access,
+      fallback: undefined,
+      use: [],
+      instructions: role.purpose,
+      path: join(configPaths().agents, `${role.name}.md`),
+      hash: "",
+      project: false,
+      warnings: provider === "opencode" ? [openCodeModelWarning(model)].filter(Boolean) : [],
+    } satisfies AgentConfig];
+  });
+}
+
+export function openCodeModelWarning(model: string): string {
+  if (model.startsWith("ollama/")) return "";
+  const provider = model.split("/")[0];
+  if (model.includes("free") || provider !== "opencode") return "This model sends your code to another company";
+  return "";
+}
+
+export async function firstRunSetup(options: {
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  installed?: ProviderName[];
+  catalogs?: Partial<Record<ProviderName, ProviderCatalog>>;
+  install?: boolean;
+  confirm: (team: AgentConfig[]) => Promise<boolean>;
+}): Promise<{ saved: boolean; team: AgentConfig[]; config: QuietcrewConfig }> {
+  const cwd = options.cwd ?? process.cwd();
+  const env = options.env ?? process.env;
+  const installed = options.installed ?? detectInstalledProviders();
+  if (options.install !== false && (installed.includes("claude") || installed.includes("codex"))) {
+    await installAdapters(env);
+  }
+  const catalogs = options.catalogs ?? Object.fromEntries(await Promise.all(
+    installed.map(async (name) => [name, await loadProviderCatalog(name, cwd)]),
+  ));
+  const team = proposeTeam(installed, catalogs);
+  const config = parseConfig("version: 1\n");
+  if (!(await options.confirm(team))) return { saved: false, team, config };
+  await saveInitialConfig(config, team, env);
+  return { saved: true, team, config };
+}
+
+export async function doctorReport(options: {
+  env?: NodeJS.ProcessEnv;
+  installed?: ProviderName[];
+} = {}): Promise<string[]> {
+  const env = options.env ?? process.env;
+  const installed = options.installed ?? detectInstalledProviders();
+  const lines = installed.length
+    ? installed.map((name) => `${name}: CLI detected`)
+    : ["No supported provider CLIs detected. Quietcrew --demo still works."];
+  lines.push(...apiKeyWarnings(env));
+  const loader = new ConfigLoader(configPaths(env).config);
+  await loader.load();
+  if (loader.error) lines.push(`Config: ${loader.error}`);
+  else if (loader.current) lines.push("Config: valid");
+  else lines.push("Config: not created; first run required");
+  lines.push("Antigravity: read-only by default; edit requires allow_unsupervised: true");
+  return lines;
 }
 
 export function apiKeyWarnings(env = process.env): string[] {

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { AcpSession } from "../../src/acp.ts";
@@ -11,7 +11,7 @@ afterEach(async () => {
   while (directories.length) await rm(directories.pop()!, { recursive: true, force: true });
 });
 
-async function fake(script: string, onPermission: () => "allow" | "deny" | Promise<"allow" | "deny"> = () => "deny") {
+async function fake(script: string, onPermission: () => "allow" | "deny" | Promise<"allow" | "deny"> = () => "deny", redactions: string[] = []) {
   const directory = await mkdtemp(join(tmpdir(), "quietcrew-acp-test-"));
   directories.push(directory);
   const marker = join(directory, "prompt-marker");
@@ -24,6 +24,7 @@ async function fake(script: string, onPermission: () => "allow" | "deny" | Promi
     },
     stderrPath: join(directory, "stderr.log"),
     onPermission,
+    redactions,
   });
   sessions.push(session);
   await session.listOptions();
@@ -73,6 +74,20 @@ describe("ACP sessions", () => {
     expect(requested).toBe(1);
     await session.cancel();
     expect((await prompting).stopReason).toBe("cancelled");
+    await expectNoProcess(session);
+  });
+
+  test("secrets are redacted even when split across stderr chunks", async () => {
+    const secret = "split-secret-value";
+    process.env.QUIETCREW_FAKE_SECRET = secret;
+    const { session } = await fake("secret", () => "deny", [secret]);
+    await session.configure({ mode: "default" });
+    await session.prompt("secret");
+    await session.dispose();
+    const log = await readFile(join(directories[0]!, "stderr.log"), "utf8");
+    expect(log).not.toContain(secret);
+    expect(log).toContain("[redacted]");
+    delete process.env.QUIETCREW_FAKE_SECRET;
     await expectNoProcess(session);
   });
 

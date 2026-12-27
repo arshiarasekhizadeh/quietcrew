@@ -12,6 +12,9 @@ export type AgentRole = {
   access: "read" | "edit";
   status: AgentStatus;
   activity?: string;
+  instructions?: string;
+  fallback?: string;
+  use?: string[];
 };
 
 export type PlanTask = {
@@ -47,11 +50,20 @@ export type ModelCatalog = Record<string, ModelChoice[]>;
 
 export type UsageLimit = ProviderUsage;
 
+export type ConnectionInfo = {
+  name: string;
+  about: string;
+  kind: "mcp" | "script";
+  warning?: string;
+};
+
 export type Backend = {
   send(message: string, onChunk: (text: string) => void): Promise<string>;
   cancel(): Promise<void>;
   models(): Promise<ModelCatalog>;
   usage?(): Promise<UsageLimit[]>;
+  connections?(): Promise<ConnectionInfo[]>;
+  importConnections?(): Promise<ConnectionInfo[]>;
   run?(plan: Plan, onChange: (tasks: ScheduledTask[]) => void): Promise<ScheduledTask[]>;
   dispose(): Promise<void>;
 };

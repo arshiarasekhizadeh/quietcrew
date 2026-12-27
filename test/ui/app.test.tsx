@@ -128,6 +128,25 @@ describe("usage limits", () => {
   });
 });
 
+describe("team and connections", () => {
+  test("assigns a connection to the selected agent", async () => {
+    const { setup } = await renderApp(new TestBackend(), "quiet", 140);
+    setup.mockInput.pressKey("g", { ctrl: true });
+    await setup.flush();
+    expect(setup.captureCharFrame()).toContain("Team");
+    setup.mockInput.pressKey("t");
+    await setup.flush();
+    expect(setup.captureCharFrame()).toContain("Connections · lead");
+    setup.mockInput.pressKey(" ");
+    await setup.flush();
+    expect(setup.captureCharFrame()).toContain("+ docs");
+    setup.mockInput.pressEscape();
+    await Bun.sleep(50);
+    await setup.flush();
+    expect(setup.captureCharFrame()).toContain("Team");
+  });
+});
+
 describe("untrusted output", () => {
   test("agent escape and bidi sequences never reach the frame", async () => {
     const backend = new TestBackend("safe \u001b[31mred\u001b[0m \u001b]52;c;Zml4ZWQ=\u0007 \u202Etext");

@@ -9,7 +9,9 @@
     "qc": "src/index.tsx"
   },
   "scripts": {
+    "demo": "bun src/index.tsx --demo",
     "probe": "bun scripts/probe.ts",
+    "probe:engine": "bun scripts/live-engine.ts",
     "test": "bun scripts/test.ts",
     "test:unit": "bun test test/unit",
     "test:git": "bun test test/git",

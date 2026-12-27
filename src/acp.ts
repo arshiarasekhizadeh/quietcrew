@@ -39,6 +39,7 @@ export type AcpSessionOptions = {
     knownToolCall: ToolCallUpdate | undefined,
   ) => Promise<PermissionDecision> | PermissionDecision;
   onUpdate?: (notification: SessionNotification) => void;
+  redactions?: string[];
 };
 
 const cancelOutcome = (): RequestPermissionResponse => ({
@@ -94,6 +95,7 @@ export class AcpSession {
   private readonly waitingPermissions = new Set<() => void>();
   private readonly stderrLines: string[] = [];
   private readonly stderrPath: string;
+  private readonly redactions: string[];
   private stderrWrite = Promise.resolve();
   private sessionId?: string;
   private configOptions: SessionConfigOption[] = [];
@@ -114,6 +116,7 @@ export class AcpSession {
     this.initialization = initialization;
     this.cwd = options.cwd;
     this.stderrPath = options.stderrPath;
+    this.redactions = (options.redactions ?? []).filter((value) => value.length > 0);
     this.onUpdate = options.onUpdate;
   }
 
@@ -383,9 +386,15 @@ export class AcpSession {
   private async captureStderr(): Promise<void> {
     const decoder = new TextDecoder();
     let pending = "";
+    let secretTail = "";
+    const retained = Math.max(0, ...this.redactions.map((secret) => secret.length - 1));
     try {
       for await (const chunk of this.process.stderr) {
-        const text = decoder.decode(chunk, { stream: true });
+        secretTail += decoder.decode(chunk, { stream: true });
+        const readyLength = Math.max(0, secretTail.length - retained);
+        const ready = secretTail.slice(0, readyLength);
+        secretTail = secretTail.slice(readyLength);
+        const text = redactSecrets(ready, this.redactions);
         pending += text;
         const lines = pending.split(/\r?\n/);
         pending = lines.pop() ?? "";
@@ -397,11 +406,12 @@ export class AcpSession {
           appendFile(this.stderrPath, text, { mode: 0o600 }),
         );
       }
-      pending += decoder.decode();
+      pending += redactSecrets(secretTail + decoder.decode(), this.redactions);
       if (pending) {
-        this.stderrLines.push(pending);
+        const safePending = redactSecrets(pending, this.redactions);
+        this.stderrLines.push(safePending);
         this.stderrWrite = this.stderrWrite.then(() =>
-          appendFile(this.stderrPath, pending, { mode: 0o600 }),
+          appendFile(this.stderrPath, safePending, { mode: 0o600 }),
         );
       }
     } catch {
@@ -453,6 +463,13 @@ function signalGroup(pid: number, signal: "SIGTERM" | "SIGKILL"): void {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
   }
+}
+
+export function redactSecrets(text: string, secrets: string[]): string {
+  return secrets.filter(Boolean).reduce(
+    (safe, secret) => safe.replaceAll(secret, "[redacted]"),
+    text,
+  );
 }
 
 export function absoluteCwd(path: string): string {

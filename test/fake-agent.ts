@@ -129,6 +129,14 @@ async function prompt(
   }
   const promptText = params.prompt.flatMap((block) => block.type === "text" ? [block.text] : []).join("\n");
 
+  if (script === "secret") {
+    const secret = process.env.QUIETCREW_FAKE_SECRET ?? "";
+    process.stderr.write(secret.slice(0, Math.ceil(secret.length / 2)));
+    await pause(20, session);
+    process.stderr.write(`${secret.slice(Math.ceil(secret.length / 2))}\n`);
+    await text(client, session.id, "Secret test complete");
+    return { stopReason: "end_turn" };
+  }
   if (script === "crash") process.exit(1);
   if (script === "limit") throw new acp.RequestError(-32003, "Fake usage limit reached");
   if (script === "refusal") return { stopReason: "refusal" };

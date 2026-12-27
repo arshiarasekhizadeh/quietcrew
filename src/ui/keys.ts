@@ -4,6 +4,7 @@ export const keys = {
   menu: "ctrl+k",
   models: "ctrl+p",
   usage: "ctrl+u",
+  team: "ctrl+g",
   sidebar: "ctrl+b",
   stop: "ctrl+x",
   quit: "ctrl+c",
