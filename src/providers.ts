@@ -14,7 +14,7 @@ export type ProviderDefinition = {
   name: ProviderName;
   executable: string;
   start: (adapterDirectory: string) => string[];
-  environment: (executable: string, cwd: string) => Record<string, string>;
+  environment: (executable: string, cwd: string, access?: "read" | "edit") => Record<string, string>;
   requiredMode: string;
   skipModeSet?: boolean;
   runsCommandsWithoutAsking?: boolean;
@@ -40,10 +40,10 @@ export const OPENCODE_CONFIG = {
   },
 } as const;
 
-export function codexConfig(cwd: string) {
+export function codexConfig(cwd: string, access: "read" | "edit" = "edit") {
   return {
     approvals_reviewer: "user",
-    sandbox_mode: "workspace-write",
+    sandbox_mode: access === "read" ? "read-only" : "workspace-write",
     projects: {
       [cwd]: { trust_level: "untrusted" },
     },
@@ -63,9 +63,9 @@ export const providers: Record<ProviderName, ProviderDefinition> = {
     name: "codex",
     executable: "codex",
     start: (adapters) => [join(adapters, "node_modules/.bin/codex-acp")],
-    environment: (executable, cwd) => ({
+    environment: (executable, cwd, access = "edit") => ({
       CODEX_PATH: executable,
-      CODEX_CONFIG: JSON.stringify(codexConfig(cwd)),
+      CODEX_CONFIG: JSON.stringify(codexConfig(cwd, access)),
     }),
     requiredMode: "workspace-write",
     skipModeSet: true,
@@ -165,13 +165,14 @@ export function providerCommand(
   name: ProviderName,
   adapters = adapterDirectory(),
   cwd: string,
+  access: "read" | "edit" = "edit",
 ): { command: string[]; env: Record<string, string> } {
   const definition = providers[name];
   const executable = Bun.which(definition.executable);
   if (!executable) throw new Error(`${definition.executable} is not installed`);
   return {
     command: definition.start(adapters),
-    env: definition.environment(executable, cwd),
+    env: definition.environment(executable, cwd, access),
   };
 }
 
