@@ -77,9 +77,12 @@ export type Backend = {
   approveProject?(agent: AgentConfig): Promise<void>;
   updateTeam?(team: AgentRole[]): Promise<void>;
   setTheme?(theme: string): Promise<void>;
+  autoMode?(): boolean;
+  setAutoMode?(enabled: boolean): Promise<void>;
   setPermissionHandler?(handler: (request: PermissionPresentation) => void): void;
   setEventHandler?(handler: (text: string) => void): void;
   usage?(): Promise<UsageLimit[]>;
+  agentTranscript?(agent: string): string;
   connections?(): Promise<ConnectionInfo[]>;
   importConnections?(): Promise<ConnectionInfo[]>;
   run?(plan: Plan, onChange: (tasks: ScheduledTask[]) => void, continueDirty?: boolean): Promise<ScheduledTask[]>;
@@ -102,6 +105,7 @@ export type Backend = {
 export type AppProps = {
   backend: Backend;
   projectName?: string;
+  cwd?: string;
   branch?: string;
   initialTheme?: string;
   onExit?: () => void;

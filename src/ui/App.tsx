@@ -5,6 +5,7 @@ import { sanitizeText } from "../sanitize.ts";
 import { canUsePlanKeys, ChatScreen, shouldFocusPlan } from "./ChatScreen.tsx";
 import { keys, matchesKey } from "./keys.ts";
 import { ModelsScreen } from "./ModelsScreen.tsx";
+import { AgentScreen } from "./AgentScreen.tsx";
 import { UsageScreen } from "./UsageScreen.tsx";
 import { TeamScreen } from "./TeamScreen.tsx";
 import { ConnectionsScreen } from "./ConnectionsScreen.tsx";
@@ -16,16 +17,33 @@ import type { StoredRun } from "../store.ts";
 import { limitRecoveryAction } from "./usage.ts";
 import { builtInThemes, customThemePath, getTheme, loadCustomTheme, ThemeContext } from "./theme.ts";
 import { watch as watchFile } from "node:fs";
-import type { AppProps, ChatItem, ModelCatalog, Plan, AgentStatus, UsageLimit, ConnectionInfo, PermissionPresentation } from "./types.ts";
+import type { AppProps, AgentRole, ChatItem, ModelCatalog, Plan, AgentStatus, UsageLimit, ConnectionInfo, PermissionPresentation } from "./types.ts";
 import type { ScheduledTask } from "../scheduler.ts";
+import { parseCoordinatorTeam, type PlanContext } from "../plan.ts";
 
-type Screen = "chat" | "models" | "usage" | "team" | "connections" | "diff" | "runs" | "workflows" | "menu";
+type Screen = "chat" | "models" | "agent" | "usage" | "team" | "connections" | "diff" | "runs" | "workflows" | "menu";
 
-export function lastPlan(reply: string): { plan?: Plan; summary: string; error?: string } {
-  const blocks = [...reply.matchAll(/```quietcrew-plan\s*\n([\s\S]*?)```/g)];
-  const last = blocks.at(-1);
+export function lastPlan(reply: string, context?: PlanContext): { plan?: Plan; team?: AgentRole[]; summary: string; error?: string } {
+  const planBlock = [...reply.matchAll(/```quietcrew-plan\s*\n([\s\S]*?)```/g)].at(-1);
+  const teamBlock = context ? [...reply.matchAll(/```quietcrew-team\s*\n([\s\S]*?)```/g)].at(-1) : undefined;
+  const useTeam = teamBlock && (!planBlock || (teamBlock.index ?? 0) > (planBlock.index ?? 0));
+  const last = useTeam ? teamBlock : planBlock;
   if (!last || last.index === undefined) return { summary: reply.trim() };
   const summary = reply.slice(0, last.index).trim();
+  if (useTeam && context) {
+    const parsed = parseCoordinatorTeam(reply, context);
+    if (parsed.kind === "invalid") return { summary, error: parsed.errors.join("\n") };
+    if (parsed.kind === "valid") {
+      return {
+        summary,
+        team: parsed.agents.map((agent) => ({
+          ...agent,
+          instructions: agent.instructions ?? agent.purpose,
+          status: "idle",
+        })),
+      };
+    }
+  }
   try {
     const value = JSON.parse(last[1] ?? "") as Partial<Plan>;
     if (!value.title || !Array.isArray(value.tasks) || value.tasks.length === 0) {
@@ -40,6 +58,8 @@ export function lastPlan(reply: string): { plan?: Plan; summary: string; error?:
 const menuItems = [
   { id: "chat", label: "Back to chat" },
   { id: "models", label: "Choose models" },
+  { id: "agent", label: "Inspect agents and transcripts" },
+  { id: "auto", label: "Toggle automatic approvals" },
   { id: "usage", label: "View usage limits" },
   { id: "team", label: "Edit team" },
   { id: "connections", label: "Assign connections" },
@@ -55,17 +75,22 @@ const menuItems = [
 export function App({
   backend,
   projectName = "my-game",
+  cwd = projectName,
   branch = "main",
   initialTheme = "quiet",
   onExit,
 }: AppProps) {
   const dimensions = useTerminalDimensions();
-  const [screen, setScreen] = useState<Screen>("chat");
+  const [screen, setScreenState] = useState<Screen>("chat");
+  const screenRef = useRef<Screen>("chat");
+  const screenHistory = useRef<Screen[]>([]);
   const [themeName, setThemeName] = useState(initialTheme);
   const [customTheme, setCustomTheme] = useState<ReturnType<typeof getTheme>>();
   const [team, setTeam] = useState(() => backend.team?.() ?? demoTeam.map((agent) => ({ ...agent })));
   const [catalog, setCatalog] = useState<ModelCatalog>({});
   const [usage, setUsage] = useState<UsageLimit[]>([]);
+  const [agentTranscripts, setAgentTranscripts] = useState<Record<string, string>>({});
+  const [scheduledTasks, setScheduledTasks] = useState<ScheduledTask[]>([]);
   const [connections, setConnections] = useState<ConnectionInfo[]>([]);
   const [connectionAgent, setConnectionAgent] = useState(0);
   const [permission, setPermission] = useState<PermissionPresentation>();
@@ -82,12 +107,16 @@ export function App({
   const inputRef = useRef("");
   const [pending, setPending] = useState(false);
   const pendingRef = useRef(false);
+  const promptQueue = useRef<string[]>([]);
+  const [queuedPrompts, setQueuedPrompts] = useState(0);
+  const [autoMode, setAutoMode] = useState(() => backend.autoMode?.() ?? false);
   const [plan, setPlan] = useState<Plan>();
   const [planFocused, setPlanFocused] = useState(false);
   const [planCreatedAt, setPlanCreatedAt] = useState(0);
   const [planTools, setPlanTools] = useState(false);
   const [planTask, setPlanTask] = useState(0);
   const [editingPlanTask, setEditingPlanTask] = useState(false);
+  const [modelInitialRow, setModelInitialRow] = useState(0);
   const [notice, setNotice] = useState<string>();
   const [sidebarVisible, setSidebarVisible] = useState(true);
   const [menuRow, setMenuRow] = useState(0);
@@ -97,10 +126,31 @@ export function App({
   const quitStarted = useRef(0);
   const permissionRef = useRef<PermissionPresentation | undefined>(undefined);
   const permissionQueue = useRef<PermissionPresentation[]>([]);
+  const teamProposalReturn = useRef(false);
   const notifiedTasks = useRef(new Set<string>());
   const streamText = useRef("");
   const streamTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const theme = customTheme ?? getTheme(themeName);
+
+  function setScreen(next: Screen | ((current: Screen) => Screen)): void {
+    const current = screenRef.current;
+    const resolved = typeof next === "function" ? next(current) : next;
+    if (resolved === current) return;
+    screenHistory.current.push(current);
+    screenRef.current = resolved;
+    setScreenState(resolved);
+  }
+
+  function replaceScreen(next: Screen): void {
+    screenRef.current = next;
+    setScreenState(next);
+  }
+
+  function goBack(): void {
+    const next = screenHistory.current.pop() ?? "chat";
+    screenRef.current = next;
+    setScreenState(next);
+  }
 
   useEffect(() => {
     if (builtInThemes.includes(themeName as (typeof builtInThemes)[number])) {
@@ -179,6 +229,17 @@ export function App({
     return () => clearInterval(interval);
   }, [backend]);
 
+  useEffect(() => {
+    if (screen !== "agent" || !backend.agentTranscript) return;
+    const refresh = () => {
+      const next = Object.fromEntries(team.map((agent) => [agent.name, backend.agentTranscript?.(agent.name) ?? ""]));
+      setAgentTranscripts((current) => JSON.stringify(current) === JSON.stringify(next) ? current : next);
+    };
+    refresh();
+    const interval = setInterval(refresh, 250);
+    return () => clearInterval(interval);
+  }, [backend, screen, teamSignature]);
+
   useEffect(() => () => {
     if (streamTimer.current) clearTimeout(streamTimer.current);
   }, []);
@@ -195,7 +256,7 @@ export function App({
     setNow(createdAt);
     setPermissionFocused(shouldFocusPlan(inputRef.current));
     setNotice(shouldFocusPlan(inputRef.current) ? undefined : "tab to answer");
-    setScreen("chat");
+    replaceScreen("chat");
     setTimeout(() => setNow(Date.now()), 410);
   }
 
@@ -246,36 +307,86 @@ export function App({
     }
   }
 
-  async function submit(value: string): Promise<void> {
+  function submit(value: string): void {
     const message = value.trim();
-    if (!message || pendingRef.current) return;
+    if (!message) return;
     updateInput("");
+    addMessage("you", message);
+    if (pendingRef.current) {
+      promptQueue.current.push(message);
+      setQueuedPrompts(promptQueue.current.length);
+      setNotice(`Prompt queued · ${promptQueue.current.length} waiting`);
+      return;
+    }
+    void sendNow(message);
+  }
+
+  function startNextPrompt(): void {
+    const next = promptQueue.current.shift();
+    setQueuedPrompts(promptQueue.current.length);
+    if (next) void sendNow(next);
+  }
+
+  async function sendNow(message: string): Promise<void> {
     setNotice(undefined);
     setPlan(undefined);
     setPlanTools(false);
-    addMessage("you", message);
     setPending(true);
     pendingRef.current = true;
     setTeam((current) => current.map((agent) => agent.name === "lead" ? { ...agent, status: "running", activity: "thinking" } : agent));
     const thisRun = ++runId.current;
     const streamBase = messageId.current;
+    let automaticPlan: Plan | undefined;
     try {
       const reply = await backend.send(message, queueStream);
       if (thisRun !== runId.current) return;
       flushStream();
       setMessages((current) => current.filter((item) => item.id < streamBase));
-      const parsed = lastPlan(reply);
+      const context: PlanContext = {
+        agents: team.map((agent) => ({ name: agent.name, provider: agent.provider, access: agent.access })),
+        connections: connections.map((connection) => connection.name),
+        models: Object.fromEntries(Object.entries(catalog).map(([provider, models]) => [provider, models.map((model) => model.id)])),
+        efforts: Object.fromEntries(Object.entries(catalog).map(([provider, models]) => [provider, models[0]?.efforts ?? []])),
+      };
+      const parsed = lastPlan(reply, context);
+      const returnToTeamAfterProposal = teamProposalReturn.current;
+      teamProposalReturn.current = false;
       if (parsed.summary) addMessage("lead", parsed.summary);
       if (parsed.plan) {
-        const createdAt = Date.now();
-        setPlan(parsed.plan);
-        setPlanTask(0);
-        setEditingPlanTask(false);
-        setPlanCreatedAt(createdAt);
-        setNow(createdAt);
-        setPlanFocused(shouldFocusPlan(inputRef.current));
-        setNotice(shouldFocusPlan(inputRef.current) ? undefined : "tab to answer");
-        setTimeout(() => setNow(Date.now()), 410);
+        if (autoMode) {
+          automaticPlan = parsed.plan;
+        } else {
+          const createdAt = Date.now();
+          setPlan(parsed.plan);
+          setPlanTask(0);
+          setEditingPlanTask(false);
+          setPlanCreatedAt(createdAt);
+          setNow(createdAt);
+          setPlanFocused(shouldFocusPlan(inputRef.current));
+          setNotice(shouldFocusPlan(inputRef.current) ? undefined : "tab to answer");
+          setTimeout(() => setNow(Date.now()), 410);
+        }
+      }
+      if (parsed.team) {
+        const proposed = parsed.team;
+        const apply = () => {
+          setTeam(proposed);
+          addMessage("quietcrew", `Team updated · ${proposed.length} agents`);
+          if (returnToTeamAfterProposal) setScreen("team");
+        };
+        if (autoMode) {
+          apply();
+        } else {
+          presentPermission({
+            id: "lead-team-proposal",
+            title: "Apply the lead's team proposal?",
+            command: `${proposed.map((agent) => `${agent.name} · ${agent.provider}/${agent.model ?? "default"} · ${agent.access}\n${agent.purpose}`).join("\n\n")}\n\nenter apply   d keep current team`,
+            canRun: false,
+            respond: (choice) => {
+              if (choice !== "deny") apply();
+            },
+          });
+        }
       }
       if (parsed.error) {
         setNotice(parsed.error);
@@ -290,6 +401,8 @@ export function App({
         setPending(false);
         pendingRef.current = false;
         setTeam((current) => current.map((agent) => agent.name === "lead" ? { ...agent, status: "idle", activity: undefined } : agent));
+        if (automaticPlan) void approvePlan(automaticPlan);
+        else startNextPrompt();
       }
     }
   }
@@ -300,6 +413,8 @@ export function App({
       return;
     }
     ++runId.current;
+    promptQueue.current = [];
+    setQueuedPrompts(0);
     setPending(false);
     pendingRef.current = false;
     setTeam((current) => current.map((agent) => agent.name === "lead" ? { ...agent, status: "stopped", activity: "cancelled" } : agent));
@@ -308,6 +423,7 @@ export function App({
   }
 
   function updateScheduledTasks(tasks: ScheduledTask[]): void {
+    setScheduledTasks(tasks);
     for (const task of tasks) {
       const key = `${task.id}:${task.attempt}:${task.state}`;
       if (task.state === "needs-you" && task.reason === "limit" && !notifiedTasks.current.has(key)) {
@@ -366,13 +482,14 @@ export function App({
     }));
   }
 
-  async function approvePlan(): Promise<void> {
-    if (!plan) return;
-    const approved = plan;
+  async function approvePlan(override?: Plan): Promise<void> {
+    const approved = override ?? plan;
+    if (!approved) return;
     setPlan(undefined);
     setPlanFocused(false);
     if (!backend.run) {
       addMessage("quietcrew", "Plan approved. This design demo does not execute tasks.");
+      startNextPrompt();
       return;
     }
     addMessage("quietcrew", `Plan approved: ${approved.title}`);
@@ -399,6 +516,7 @@ export function App({
     } finally {
       setPending(false);
       pendingRef.current = false;
+      startNextPrompt();
     }
   }
 
@@ -409,31 +527,62 @@ export function App({
   function cycleTheme(): void {
     const index = builtInThemes.indexOf(themeName as (typeof builtInThemes)[number]);
     setThemeName(builtInThemes[(index + 1 + builtInThemes.length) % builtInThemes.length] ?? "quiet");
-    setScreen("chat");
+    goBack();
+  }
+
+  function toggleAutoMode(): void {
+    if (autoMode) {
+      void backend.setAutoMode?.(false).then(() => {
+        setAutoMode(false);
+        setNotice("Auto mode off · plans and commands require approval");
+      });
+      return;
+    }
+    presentPermission({
+      id: "enable-auto-mode",
+      title: "Enable automatic approvals?",
+      command: "Auto mode approves every proposed plan and every command permission, including commands that can reach outside the workspace. A worktree is not a sandbox. Disable it at any time with ctrl+a.\n\nenter enable   d cancel",
+      canRun: false,
+      respond: (choice) => {
+        if (choice === "deny") return;
+        void backend.setAutoMode?.(true).then(() => {
+          setAutoMode(true);
+          setNotice("Auto mode on · plans and commands run automatically");
+        });
+      },
+    });
   }
 
   function runMenuItem(id: (typeof menuItems)[number]["id"]): void {
-    if (id === "chat") setScreen("chat");
-    if (id === "models") setScreen("models");
-    if (id === "usage") setScreen("usage");
-    if (id === "team") setScreen("team");
-    if (id === "connections") setScreen("connections");
-    if (id === "diff") setScreen("diff");
+    if (id === "chat") {
+      goBack();
+      return;
+    }
+    if (id === "models") {
+      setModelInitialRow(0);
+      replaceScreen("models");
+    }
+    if (id === "agent") replaceScreen("agent");
+    if (id === "auto") toggleAutoMode();
+    if (id === "usage") replaceScreen("usage");
+    if (id === "team") replaceScreen("team");
+    if (id === "connections") replaceScreen("connections");
+    if (id === "diff") replaceScreen("diff");
     if (id === "runs") {
       if (backend.runs) void backend.runs().then(setRuns);
-      setScreen("runs");
+      replaceScreen("runs");
     }
     if (id === "workflows") {
       if (backend.workflows) void backend.workflows().then(setWorkflows);
-      setScreen("workflows");
+      replaceScreen("workflows");
     }
     if (id === "sidebar") {
       setSidebarVisible((visible) => !visible);
-      setScreen("chat");
+      goBack();
     }
     if (id === "theme") cycleTheme();
     if (id === "stop") {
-      setScreen("chat");
+      goBack();
       void stop();
     }
     if (id === "quit") exit();
@@ -453,7 +602,18 @@ export function App({
     }
     if (matchesKey(event, keys.menu)) {
       event.preventDefault();
-      setScreen((current) => current === "menu" ? "chat" : "menu");
+      if (screen === "menu") goBack();
+      else setScreen("menu");
+      return;
+    }
+    if (matchesKey(event, keys.auto)) {
+      event.preventDefault();
+      toggleAutoMode();
+      return;
+    }
+    if (matchesKey(event, keys.agents)) {
+      event.preventDefault();
+      setScreen("agent");
       return;
     }
     if (matchesKey(event, keys.usage)) {
@@ -468,13 +628,14 @@ export function App({
     }
     if (screen === "usage" && matchesKey(event, keys.back)) {
       event.preventDefault();
-      setScreen("chat");
+      goBack();
       return;
     }
-    if (["models", "usage", "team", "connections", "diff", "runs", "workflows"].includes(screen)) return;
+    if (["models", "agent", "usage", "team", "connections", "diff", "runs", "workflows"].includes(screen)) return;
     if (matchesKey(event, keys.models)) {
       event.preventDefault();
       setEditingPlanTask(false);
+      setModelInitialRow(0);
       setScreen("models");
       return;
     }
@@ -491,7 +652,7 @@ export function App({
     if (screen === "menu") {
       if (matchesKey(event, keys.back)) {
         event.preventDefault();
-        setScreen("chat");
+        goBack();
       } else if (matchesKey(event, keys.up) || matchesKey(event, keys.down)) {
         event.preventDefault();
         const direction = matchesKey(event, keys.up) ? -1 : 1;
@@ -507,7 +668,7 @@ export function App({
       event.preventDefault();
       setPlanFocused(false);
       setPermissionFocused(false);
-      setScreen("chat");
+      goBack();
       return;
     }
     if (permission) {
@@ -570,6 +731,7 @@ export function App({
     } else if (matchesKey(event, keys.model)) {
       event.preventDefault();
       setEditingPlanTask(true);
+      setModelInitialRow(0);
       setScreen("models");
     }
   });
@@ -586,6 +748,7 @@ export function App({
             team={team}
             catalog={catalog}
             onChange={setTeam}
+            initialRow={modelInitialRow}
             providerFilter={editingPlanTask && plan ? team.find((agent) => agent.name === plan.tasks[planTask]?.agent)?.provider : undefined}
             onOverride={editingPlanTask && plan ? (model, effort) => {
               setPlan((current) => current ? {
@@ -597,16 +760,34 @@ export function App({
                 } : task),
               } : current);
             } : undefined}
-            onClose={() => { setEditingPlanTask(false); setScreen("chat"); }}
+            onClose={() => { setEditingPlanTask(false); goBack(); }}
+          />
+        ) : screen === "agent" ? (
+          <AgentScreen
+            team={team}
+            tasks={scheduledTasks}
+            transcripts={agentTranscripts}
+            onClose={goBack}
           />
         ) : screen === "usage" ? (
           <UsageScreen usage={usage} />
         ) : screen === "team" ? (
           <TeamScreen
             team={team}
+            catalog={catalog}
             onChange={setTeam}
             onTools={(index) => { setConnectionAgent(index); setScreen("connections"); }}
-            onClose={() => setScreen("chat")}
+            onModels={(index) => {
+              setEditingPlanTask(false);
+              setModelInitialRow(index);
+              setScreen("models");
+            }}
+            onAskLead={() => {
+              teamProposalReturn.current = true;
+              goBack();
+              submit("Design a better team for this project and my goals. Ask any questions you need, or propose a complete replacement team now. You may add, remove, rename and customize agents for any kind of work, not only coding or game development.");
+            }}
+            onClose={goBack}
           />
         ) : screen === "connections" ? (
           <ConnectionsScreen
@@ -617,7 +798,7 @@ export function App({
               const imported = await backend.importConnections?.();
               if (imported) setConnections((current) => [...current, ...imported.filter((item) => !current.some((existing) => existing.name === item.name))]);
             }}
-            onClose={() => setScreen("team")}
+            onClose={goBack}
           />
         ) : screen === "diff" ? (
           <DiffScreen
@@ -625,15 +806,15 @@ export function App({
             onApply={async () => {
               await backend.apply?.();
               setNotice("Result staged for your commit");
-              setScreen("chat");
+              goBack();
             }}
             onDiscard={async () => {
               await backend.discard?.();
               setNotice("Run discarded");
-              setScreen("chat");
+              goBack();
               if (backend.runs) setRuns(await backend.runs());
             }}
-            onClose={() => setScreen("chat")}
+            onClose={goBack}
           />
         ) : screen === "runs" ? (
           <RunsScreen
@@ -643,7 +824,7 @@ export function App({
               if (backend.diff) setDiff(await backend.diff());
               setScreen("diff");
             }}
-            onClose={() => setScreen("chat")}
+            onClose={goBack}
           />
         ) : screen === "workflows" ? (
           <WorkflowsScreen
@@ -656,10 +837,10 @@ export function App({
                 setPlanCreatedAt(createdAt);
                 setNow(createdAt);
                 setPlanFocused(shouldFocusPlan(inputRef.current));
-                setScreen("chat");
+                goBack();
               }
             }}
-            onClose={() => setScreen("chat")}
+            onClose={goBack}
           />
         ) : screen === "menu" ? (
           <box flexDirection="column" padding={2}>
@@ -674,9 +855,11 @@ export function App({
         ) : (
           <ChatScreen
             projectName={sanitizeText(projectName)}
+            cwd={sanitizeText(cwd)}
             branch={sanitizeText(branch)}
             team={team}
             usage={usage}
+            connections={connections}
             messages={messages}
             plan={plan}
             permission={permission}
@@ -688,6 +871,8 @@ export function App({
             planTask={planTask}
             input={input}
             pending={pending}
+            queued={queuedPrompts}
+            autoMode={autoMode}
             notice={notice}
             sidebarVisible={sidebarVisible}
             symbols="unicode"

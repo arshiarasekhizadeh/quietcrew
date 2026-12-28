@@ -46,6 +46,8 @@ export function demoPlanBlock(): string {
 export class DemoBackend implements Backend {
   private onChunk?: (text: string) => void;
   private activeScheduler?: Scheduler;
+  private automatic = false;
+  private readonly transcripts = new Map<string, string>();
 
   private constructor(
     private readonly session: AcpSession,
@@ -81,6 +83,7 @@ export class DemoBackend implements Backend {
     let reply = "";
     this.onChunk = (chunk: string) => {
       reply += chunk;
+      this.appendTranscript("lead", chunk);
       onChunk(chunk);
     };
     try {
@@ -106,6 +109,7 @@ export class DemoBackend implements Backend {
       maxParallel: 3,
       onChange,
       run: async ({ task, prompt }) => {
+        this.appendTranscript(task.agent, `\n\n${task.id} · ${task.title}\n`);
         const session = await AcpSession.start({
           command: [bun, fakeAgent],
           cwd: this.cwd,
@@ -118,7 +122,9 @@ export class DemoBackend implements Backend {
           await session.configure({ mode: "default", model: "fake/claude", effort: "high" });
           let result = "";
           await session.prompt(prompt);
-          return result || `${task.title} completed by the fake agent.`;
+          const output = result || `${task.title} completed by the fake agent.`;
+          this.appendTranscript(task.agent, output);
+          return output;
         } finally {
           await session.dispose();
         }
@@ -135,6 +141,23 @@ export class DemoBackend implements Backend {
 
   async models(): Promise<ModelCatalog> {
     return demoModelCatalog;
+  }
+
+  autoMode(): boolean {
+    return this.automatic;
+  }
+
+  async setAutoMode(enabled: boolean): Promise<void> {
+    this.automatic = enabled;
+  }
+
+  agentTranscript(agent: string): string {
+    return this.transcripts.get(agent) ?? "";
+  }
+
+  private appendTranscript(agent: string, text: string): void {
+    const combined = `${this.transcripts.get(agent) ?? ""}${text}`;
+    this.transcripts.set(agent, combined.slice(-100_000));
   }
 
   async connections(): Promise<ConnectionInfo[]> {

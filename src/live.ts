@@ -189,13 +189,21 @@ export class LiveBackend implements Backend {
     this.config = await this.loader.update({ theme });
   }
 
+  autoMode(): boolean {
+    return this.config.auto_mode;
+  }
+
+  async setAutoMode(enabled: boolean): Promise<void> {
+    this.config = await this.loader.update({ auto_mode: enabled });
+  }
+
   async send(message: string, onChunk: (text: string) => void): Promise<string> {
     const session = await this.ensureCoordinator();
     this.stream = onChunk;
     try {
       const agent = this.coordinatorAgent!;
       const first = this.firstCoordinatorPrompt
-        ? `${coordinatorInstructions(this.agents.map((item) => ({ ...item, purpose: item.about, model: item.model ?? "" })), this.connectionInfo())}\n\n${message}`
+        ? `${coordinatorInstructions(this.agents.map((item) => ({ ...item, purpose: item.about, model: item.model ?? "" })), this.connectionInfo(), this.planContext().models)}\n\n${message}`
         : message;
       this.firstCoordinatorPrompt = false;
       const attachments = await messageContent(first, this.cwd, session.capabilities?.promptCapabilities?.image === true);
@@ -240,6 +248,10 @@ export class LiveBackend implements Backend {
         ? providerUsage(provider, this.cwd)
         : Promise.resolve([{ provider, label: provider, error: "not reported" }]),
     ))).flat();
+  }
+
+  agentTranscript(agent: string): string {
+    return this.transcripts.get(agent) ?? "";
   }
 
   connectionInfo(): ConnectionInfo[] {
@@ -490,6 +502,7 @@ export class LiveBackend implements Backend {
     worktree?: WorktreeRun,
   ): Promise<string> {
     const task = run.task;
+    this.appendAgentTranscript(task.agent, `\n\n${task.id} · ${task.title}\n`);
     const configured = this.agents.find((candidate) => candidate.name === task.agent);
     if (!configured) throw new Error(`Unknown agent ${task.agent}`);
     if (configured.access !== task.mode) {
@@ -568,6 +581,15 @@ export class LiveBackend implements Backend {
         if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") {
           this.stream?.(update.content.text);
           this.textBuffers.set(session, `${this.textBuffers.get(session) ?? ""}${update.content.text}`);
+          this.appendAgentTranscript(agent.name, update.content.text);
+        }
+        if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
+          const stateKey = `${session.pid}:${agent.name}:${update.toolCallId}`;
+          const signature = `${update.status ?? ""}:${update.kind ?? ""}:${update.title ?? ""}`;
+          if (this.toolTranscriptStates.get(stateKey) !== signature) {
+            this.toolTranscriptStates.set(stateKey, signature);
+            this.appendAgentTranscript(agent.name, `\n[${update.status ?? "update"}] ${update.title ?? update.kind ?? "tool"}\n`);
+          }
         }
         if ((update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") && update.kind === "execute" && update.status && ["in_progress", "completed"].includes(update.status)) {
           if (!session.wasPermissionRequested(update.toolCallId)) {
@@ -619,6 +641,7 @@ export class LiveBackend implements Backend {
       trustedMcpServers: trusted,
     });
     if (choice !== "ask") return choice === "allow" ? "allow" : "deny";
+    if (this.config.auto_mode) return "allow";
     const merged = { ...known, ...request.toolCall };
     return new Promise<"allow" | "deny">((resolve) => {
       if (!this.permissionHandler) return resolve("deny");

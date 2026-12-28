@@ -5,6 +5,8 @@ export const keys = {
   models: "ctrl+p",
   usage: "ctrl+u",
   team: "ctrl+g",
+  agents: "ctrl+o",
+  auto: "ctrl+a",
   sidebar: "ctrl+b",
   stop: "ctrl+x",
   quit: "ctrl+c",
@@ -23,13 +25,15 @@ export const keys = {
   down: "down",
   left: "left",
   right: "right",
+  scrollUp: "pageup",
+  scrollDown: "pagedown",
 } as const;
 
 export type KeyBinding = (typeof keys)[keyof typeof keys];
 const ambiguous = new Set(["ctrl+m", "ctrl+i", "ctrl+h", "ctrl+["]);
 
 export function validBinding(binding: string): boolean {
-  return !ambiguous.has(binding) && /^(?:(?:ctrl|shift|meta)\+)*(?:.|up|down|left|right|return|escape|tab|space)$/.test(binding);
+  return !ambiguous.has(binding) && /^(?:(?:ctrl|shift|meta)\+)*(?:.|up|down|left|right|return|escape|tab|space|pageup|pagedown)$/.test(binding);
 }
 
 export function matchesKey(event: KeyEvent, binding: KeyBinding): boolean {

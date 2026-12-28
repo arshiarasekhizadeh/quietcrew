@@ -22,6 +22,8 @@ describe("fake-agent demo backend", () => {
       expect(parsed?.tasks).toHaveLength(3);
       const tasks = await backend.run!(parsed!, () => undefined);
       expect(tasks.every((task) => task.state === "done")).toBe(true);
+      expect(backend.agentTranscript("lead")).toContain("Double jump with landing dust");
+      expect(backend.agentTranscript("gameplay")).toContain("Double jump completed by the fake agent");
       expect((await backend.models()).claude?.length).toBeGreaterThan(0);
     } finally {
       await backend.dispose();

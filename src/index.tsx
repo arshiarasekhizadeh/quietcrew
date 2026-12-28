@@ -94,6 +94,7 @@ async function main(): Promise<void> {
       <App
         backend={backend}
         projectName={basename(process.cwd())}
+        cwd={process.cwd()}
         branch="live"
         initialTheme={config.theme}
         onExit={close}

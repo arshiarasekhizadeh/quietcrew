@@ -86,6 +86,25 @@ describe("live run validation", () => {
     }
   });
 
+  test("auto mode approves requests only while explicitly enabled", async () => {
+    const backend = Object.create(LiveBackend.prototype) as any;
+    backend.mcp = {};
+    backend.allowedRunActions = new Map();
+    const agent: AgentConfig = {
+      name: "builder", about: "Build", provider: "codex", access: "edit", use: [], instructions: "Build",
+      path: "builder.md", hash: "", project: false, warnings: [],
+    };
+    const request = {
+      sessionId: "s",
+      toolCall: { toolCallId: "command", kind: "execute", rawInput: { command: ["ls"] } },
+      options: [],
+    };
+    backend.config = { auto_mode: true };
+    expect(await backend.permission(agent, "edit", "/tmp/project", request, undefined)).toBe("allow");
+    backend.config.auto_mode = false;
+    expect(await backend.permission(agent, "edit", "/tmp/project", request, undefined)).toBe("deny");
+  });
+
   test("missing model and effort remain unset rather than becoming config values", () => {
     const agent: AgentConfig = {
       name: "lead",

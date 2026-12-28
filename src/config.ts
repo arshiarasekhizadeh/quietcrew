@@ -25,6 +25,7 @@ const configSchema = z.object({
   providers: z.record(z.string(), z.unknown()).default({}),
   projects: z.record(z.string(), z.unknown()).default({}),
   allow_unsupervised: z.boolean().default(false),
+  auto_mode: z.boolean().default(false),
 }).loose();
 
 const agentSchema = z.object({

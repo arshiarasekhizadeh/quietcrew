@@ -14,6 +14,8 @@ export class TestBackend implements Backend {
   summarize?: Backend["summarize"];
   permissionHandler?: (request: PermissionPresentation) => void;
   teamUpdates = 0;
+  transcripts: Record<string, string> = {};
+  automatic = false;
   private waiting?: { resolve(value: string): void };
 
   constructor(reply?: string) {
@@ -57,8 +59,20 @@ export class TestBackend implements Backend {
     return demoModelCatalog;
   }
 
+  agentTranscript(agent: string): string {
+    return this.transcripts[agent] ?? "";
+  }
+
   async updateTeam(): Promise<void> {
     this.teamUpdates += 1;
+  }
+
+  autoMode(): boolean {
+    return this.automatic;
+  }
+
+  async setAutoMode(enabled: boolean): Promise<void> {
+    this.automatic = enabled;
   }
 
   setPermissionHandler(handler: (request: PermissionPresentation) => void): void {

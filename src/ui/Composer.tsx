@@ -7,6 +7,8 @@ export function Composer({
   value,
   focused,
   pending,
+  queued,
+  autoMode,
   coordinator,
   provider,
   effort,
@@ -17,6 +19,8 @@ export function Composer({
   value: string;
   focused: boolean;
   pending: boolean;
+  queued: number;
+  autoMode: boolean;
   coordinator: string;
   provider: string;
   effort: string;
@@ -38,7 +42,8 @@ export function Composer({
 
   useEffect(() => {
     if (editor.current && editor.current.plainText !== value) {
-      editor.current.initialValue = value;
+      editor.current.setText(value);
+      editor.current.cursorOffset = value.length;
     }
   }, [value]);
 
@@ -54,7 +59,11 @@ export function Composer({
           initialValue={value}
           focused={focused}
           onContentChange={() => onInput(editor.current?.plainText ?? "")}
-          onSubmit={() => onSubmit(editor.current?.plainText ?? "")}
+          onSubmit={() => {
+            const draft = editor.current?.plainText ?? "";
+            editor.current?.clear();
+            onSubmit(draft);
+          }}
           placeholder={"Ask anything, or @agent\nDescribe a change. The coordinator plans first."}
           placeholderColor={theme.dim}
           textColor={theme.text}
@@ -69,17 +78,17 @@ export function Composer({
       </box>
       <box flexDirection="row" justifyContent="space-between" flexShrink={0}>
         <text fg={theme.dim}>
-          {`╹ ${coordinator} · ${provider} · ${effort}${pending ? " · working…" : ""}`}
+          {`╹ ${coordinator} · ${provider} · ${effort}${autoMode ? " · AUTO" : ""}${pending ? " · working…" : ""}${queued ? ` · ${queued} queued` : ""}`}
         </text>
         <text fg={pending ? theme.warn : theme.accent}>
-          {pending ? "ctrl+x stop" : narrow ? "enter send" : `enter send · ${bindingLabel(keys.newline)} newline`}
+          {pending ? "enter queue · ctrl+x stop" : narrow ? "enter send" : `enter send · ${bindingLabel(keys.newline)} newline`}
         </text>
       </box>
       <box flexDirection="row" justifyContent="space-between" marginTop={1} flexShrink={0}>
         <text fg={theme.dim}>
-          {narrow ? "ctrl+k menu" : "ctrl+k menu · ctrl+p models · ctrl+u usage · ctrl+g team"}
+          {narrow ? "ctrl+k menu" : "ctrl+k menu · ctrl+p models · ctrl+o agents · ctrl+u usage · ctrl+g team"}
         </text>
-        <text fg={theme.dim}>ctrl+b sidebar</text>
+        <text fg={theme.dim}>{width >= 120 ? "pgup/pgdn scroll · ctrl+b sidebar" : "ctrl+b sidebar"}</text>
       </box>
     </box>
   );
