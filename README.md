@@ -14,7 +14,7 @@ A coordinator proposes a plan and approval is required by default; optional Auto
 - Use MCP servers, custom script tools, model presets, usage limits and per-agent fallbacks.
 - Review parallel worktree changes before applying them, or run fully automatically with explicit Auto mode.
 
-<video src="https://github.com/arshiarasekhizadeh/quietcrew/releases/download/v0.1.2/demo.mp4" controls="controls" poster="https://raw.githubusercontent.com/arshiarasekhizadeh/quietcrew/main/docs/quietcrew-preview.png" width="100%"></video>
+https://github.com/user-attachments/assets/2d3150fe-fdff-4678-b54c-f4805bac4e47
 
 [Open the demo in a new tab](https://github.com/arshiarasekhizadeh/quietcrew/releases/download/v0.1.2/demo.mp4)
 
