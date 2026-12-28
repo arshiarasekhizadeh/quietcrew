@@ -37,12 +37,16 @@ Useful keys:
 |---|---|
 | `ctrl+k` | Every action |
 | `ctrl+p` | Models and presets |
+| `ctrl+o` | Agents, current work and live transcripts |
+| `ctrl+a` | Enable or disable automatic approvals |
 | `ctrl+u` | Usage limits and reset times |
 | `ctrl+g` | Team instructions, access and fallbacks |
 | `ctrl+b` | Toggle the team sidebar |
 | `ctrl+x` | Stop the selected agent |
 | `esc` | Back, without stopping work |
 | `ctrl+c` twice | Quit; running agents are mentioned first |
+
+Enter always accepts and clears your prompt. If the coordinator or a run is busy, the prompt is queued and sent when the current work finishes. `ctrl+x` stops active work and clears queued prompts.
 
 `quietcrew doctor` checks provider and config setup without printing credentials.
 
@@ -57,6 +61,18 @@ Anthropic does not allow third-party developers to offer Claude.ai login or rout
 `ctrl+p` opens one screen for every role. Search across providers, change several roles together, adjust effort, or switch a whole-team preset. `m` on a selected plan task changes only that task. Model lists are cached for immediate display and refreshed from live providers.
 
 `ctrl+u` shows usage information where the provider exposes it: remaining amount or percentage, total/used amounts when available, and reset time. Claude and Codex use `quota/status`; Antigravity uses `agy usage --json`; OpenCode currently has no quota API. An empty or unsupported response is labelled honestly.
+
+## Team customization
+
+`ctrl+g` opens the team editor. Add or remove members and customize their names, purposes, instructions, providers, models, efforts, access, fallbacks and connections. Teams can cover any kind of work—coding, game development, writing, research, design or your own workflow. Changes are saved as individual agent Markdown files.
+
+Press `l` in the team editor to ask the lead to design a team for your project. The lead returns a complete `quietcrew-team` proposal, which Quietcrew validates and shows for your approval before changing the current team.
+
+Screens remember navigation history. For example, **Team → Models → Esc** returns to Team, not the main chat.
+
+## Agent activity
+
+`ctrl+o` opens the agent inspector. Use **↑/↓** to switch agents and see each agent's provider, model, current task and state. The transcript includes model output and tool activity while work is running, and remains available after completion. **PageUp/PageDown** scrolls the transcript; **Esc** returns to chat.
 
 ## Customising
 
@@ -102,6 +118,8 @@ tools:
     args: false
 ```
 
+The main screen's **MCP** section lists every registered server and script tool with its assigned agents, or `unused`. Open `ctrl+g` to change assignments.
+
 Script tools run without a shell in the task workspace, with a 10-minute limit and 50,000-character output cap. Relative scripts are rejected. Import is available from Claude, Codex and OpenCode configuration; secret values are redacted instead of copied.
 
 `@path` attaches a file. Images are sent only when the agent advertises image support.
@@ -116,9 +134,13 @@ Unfinished runs remain on disk after a crash. Open **Unfinished runs** from `ctr
 
 Workflows are reusable plans. Press `w` on a plan to save it, or open **Saved workflows** from the menu; loading still requires approval.
 
+## Auto mode
+
+`ctrl+a` opens an explicit confirmation for automatic approvals. Once enabled, every proposed plan and command permission is approved automatically, and the composer shows **AUTO**. The setting persists in `config.yaml` as `auto_mode: true`; press `ctrl+a` again to disable it. This can run commands that reach outside the workspace, and a worktree is not a sandbox. Approval remains required by default.
+
 ## Safety limits
 
-- File edits inside the workspace are automatic. Commands ask first.
+- File edits inside the workspace are automatic. Commands ask first unless Auto mode is explicitly enabled.
 - A worktree is **not a sandbox**. An approved command can reach the whole machine.
 - Antigravity edited outside its workspace without asking in the M1 probe. It is read-only by default and edit tasks require `allow_unsupervised: true`. See `docs/providers.md`.
 - Codex may still run a small set of commands it considers safe, such as `ls`. The strict per-project approval configuration and probe results are documented in `docs/providers.md`.
