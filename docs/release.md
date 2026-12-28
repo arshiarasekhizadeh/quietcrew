@@ -20,12 +20,12 @@
 - Packed tarball installed in a clean project with `bun add`.
 - Both `quietcrew` and `qc` binaries installed.
 - Packed `--demo` launched and exited cleanly with a fresh home and no provider accounts.
-- Distribution is through npm (`quietcrew` 0.1.1) and the matching GitHub `v0.1.1` tag and release.
+- Distribution is through npm (`quietcrew` 0.1.2) and the matching GitHub `v0.1.2` tag and release.
 - Tracked files contain no home paths or tokens. Git refs use a GitHub noreply identity.
 
 ## Independent review
 
-A fresh read-only Claude CLI reviewer audited the core engine and UI without implementation context. Its findings drove fixes for tool-server path trust, run revalidation, cancellation/merge ordering, secret redaction, config preservation, recovery lifecycle, per-task model/effort selection, concurrent runs, shared non-Git folders, conflict resolution, and Bun startup isolation. Follow-up verification reviews were also read-only. Regression coverage now includes 81 unit tests, 18 Git tests and 29 UI tests, all passing, plus the live engine gate.
+A fresh read-only Claude CLI reviewer audited the core engine and UI without implementation context. Its findings drove fixes for tool-server path trust, run revalidation, cancellation/merge ordering, secret redaction, config preservation, recovery lifecycle, per-task model/effort selection, concurrent runs, shared non-Git folders, conflict resolution, and Bun startup isolation. Follow-up verification reviews were also read-only. Regression coverage now includes 82 unit tests, 18 Git tests and 29 UI tests, all passing, plus the live engine gate.
 
 ## Not tested
 
@@ -35,4 +35,4 @@ A fresh read-only Claude CLI reviewer audited the core engine and UI without imp
 - Real third-party MCP services and real build scripts (the same test MCP server was verified in all four providers).
 - Legal permission to drive subscription-backed CLIs for a public tool; the README plainly marks this unconfirmed and recommends checking with Anthropic.
 
-Quietcrew is distributed through npm and GitHub releases. The current package and tag are `quietcrew` 0.1.1 and `v0.1.1`.
+Quietcrew is distributed through npm and GitHub releases. The current package and tag are `quietcrew` 0.1.2 and `v0.1.2`.

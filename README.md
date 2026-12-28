@@ -16,7 +16,7 @@ A coordinator proposes a plan and approval is required by default; optional Auto
 
 ![Quietcrew fake-agent demo](https://raw.githubusercontent.com/arshiarasekhizadeh/quietcrew/main/docs/demo.gif)
 
-[Provider verification](https://github.com/arshiarasekhizadeh/quietcrew/blob/main/docs/providers.md) · [Engine verification](https://github.com/arshiarasekhizadeh/quietcrew/blob/main/docs/engine.md) · [v0.1.1 release notes](https://github.com/arshiarasekhizadeh/quietcrew/blob/main/docs/releases/v0.1.1.md)
+[Provider verification](https://github.com/arshiarasekhizadeh/quietcrew/blob/main/docs/providers.md) · [Engine verification](https://github.com/arshiarasekhizadeh/quietcrew/blob/main/docs/engine.md) · [v0.1.2 release notes](https://github.com/arshiarasekhizadeh/quietcrew/blob/main/docs/releases/v0.1.2.md)
 
 ## Install
 
@@ -29,7 +29,7 @@ bun install -g quietcrew
 quietcrew
 ```
 
-You can also install the GitHub `v0.1.1` tag with `bun install -g arshiarasekhizadeh/quietcrew#v0.1.1`, or a local checkout with `bun install -g /absolute/path/to/quietcrew`.
+You can also install the GitHub `v0.1.2` tag with `bun install -g arshiarasekhizadeh/quietcrew#v0.1.2`, or a local checkout with `bun install -g /absolute/path/to/quietcrew`.
 
 The short command is `qc`. For a completely account-free tour:
 

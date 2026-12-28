@@ -12,7 +12,7 @@ import { ConfigLoader } from "./config.ts";
 import { doctorReport, firstRunSetup } from "./providers.ts";
 import { LiveBackend } from "./live.ts";
 
-const version = "0.1.0";
+const version = "0.1.2";
 const help = `quietcrew ${version}
 
 One calm terminal where all your AI agents work as a team.
