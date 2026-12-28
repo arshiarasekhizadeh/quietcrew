@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   CoordinatorPlanFlow,
   parseCoordinatorPlan,
+  parseCoordinatorTeam,
   taskPrompt,
   type ApprovedPlan,
   type PlanContext,
@@ -89,6 +90,17 @@ describe("plan parsing", () => {
     const second = flow.receive(reply({ ...plan(), tasks: [] }));
     expect(second.kind).toBe("invalid");
     expect(flow.receive(reply(plan())).kind).toBe("valid");
+  });
+  test("validates complete custom team proposals", () => {
+    const agents = [
+      { name: "writer", purpose: "Writes documentation", provider: "claude", model: "c1", effort: "high", access: "read", use: ["docs"] },
+      { name: "editor", purpose: "Reviews documentation", provider: "codex", model: "x1", effort: "medium", access: "edit", fallback: "writer", use: [] },
+    ];
+    const valid = parseCoordinatorTeam(`\`\`\`quietcrew-team\n${JSON.stringify({ agents })}\n\`\`\``, context);
+    expect(valid.kind).toBe("valid");
+    const invalid = parseCoordinatorTeam(`\`\`\`quietcrew-team\n${JSON.stringify({ agents: [...agents, { ...agents[0], model: "missing" }] })}\n\`\`\``, context);
+    expect(invalid.kind).toBe("invalid");
+    if (invalid.kind === "invalid") expect(invalid.errors.join("\n")).toContain("duplicate agent name");
   });
 });
 
