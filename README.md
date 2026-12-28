@@ -4,7 +4,9 @@ One calm terminal where all your AI agents work as a team.
 
 Quietcrew coordinates coding CLIs through the Agent Client Protocol (ACP). A coordinator proposes a plan; nothing runs until you approve it. Each agent can have its own provider, model, instructions, connections and fallback.
 
-[Demo recording](docs/demo.cast) · [Provider verification](docs/providers.md) · [Engine verification](docs/engine.md)
+![Quietcrew fake-agent demo](docs/demo.gif)
+
+[Provider verification](docs/providers.md) · [Engine verification](docs/engine.md)
 
 ## Install
 

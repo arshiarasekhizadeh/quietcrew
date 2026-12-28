@@ -56,6 +56,23 @@ describe("responsive chat", () => {
   });
 });
 
+describe("composer", () => {
+  test("ctrl+j inserts a newline and enter submits the full draft", async () => {
+    const backend = new TestBackend();
+    const { setup } = await renderApp(backend, "quiet", 100);
+    await setup.mockInput.typeText("first line");
+    setup.mockInput.pressKey("j", { ctrl: true });
+    await setup.mockInput.typeText("second line");
+    await setup.flush();
+    expect(backend.sent).toEqual([]);
+    expect(setup.captureCharFrame()).toContain("second line");
+    setup.mockInput.pressEnter();
+    await setup.flush();
+    expect(backend.sent).toEqual(["first line\nsecond line"]);
+    expect(setup.captureCharFrame()).toContain("lead · claude · high");
+  });
+});
+
 describe("models", () => {
   test("a role model can be changed in three key presses plus search text", async () => {
     const { setup } = await renderApp(new TestBackend(), "quiet", 140);

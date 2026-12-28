@@ -3,6 +3,7 @@ import { bindingLabel, keys } from "./keys.ts";
 import { useTheme } from "./theme.ts";
 import type { AgentRole, ChatItem, PermissionPresentation, Plan, UsageLimit } from "./types.ts";
 import { compactUsage } from "./usage.ts";
+import { Composer } from "./Composer.tsx";
 
 export function shouldFocusPlan(input: string): boolean {
   return input.length === 0;
@@ -31,15 +32,20 @@ function Sidebar({ team, symbols, compact, usage }: { team: AgentRole[]; symbols
   const theme = useTheme();
   if (compact) {
     const active = team.filter((agent) => agent.status === "running").length;
-    const limits = usage.filter((item) => !item.error).slice(0, 2).map((item) => `${item.provider} ${compactUsage(item)}`);
+    const limit = usage.find((item) => !item.error);
+    const shortLimit = limit ? `${limit.provider} ${compactUsage(limit).split(" · ")[0]}` : "limits unavailable";
     return (
-      <text fg={theme.dim}>
-        {sanitizeText(`${active} running · ${team.filter((agent) => agent.status === "idle").length} idle · ${team.length} agents${limits.length ? ` · ${limits.join(" · ")}` : ""}`)}
-      </text>
+      <box flexDirection="row" justifyContent="space-between">
+        <text fg={theme.dim}>
+          {sanitizeText(`${active} running · ${team.filter((agent) => agent.status === "idle").length} idle · ${team.length} agents`)}
+        </text>
+        <text fg={theme.dim}>{sanitizeText(`${shortLimit} · ctrl+u`)}</text>
+      </box>
     );
   }
   return (
-    <box flexDirection="column" width={25} flexShrink={0}>
+    <box flexDirection="column" width={29} flexShrink={0}>
+      <text fg={theme.dim} marginBottom={1}>TEAM</text>
       {team.map((agent) => (
         <box key={agent.name} flexDirection="column" marginBottom={1}>
           <text fg={agent.status === "running" ? theme.accent : theme.text}>
@@ -58,21 +64,23 @@ function Sidebar({ team, symbols, compact, usage }: { team: AgentRole[]; symbols
 function PlanCard({ plan, focused, ready, team, selectedTask }: { plan: Plan; focused: boolean; ready: boolean; team: AgentRole[]; selectedTask: number }) {
   const theme = useTheme();
   return (
-    <box flexDirection="column" marginTop={1} marginBottom={1}>
-      <text fg={theme.accent}>{sanitizeText(plan.title)}</text>
+    <box flexDirection="column" marginTop={1} marginBottom={1} paddingLeft={1} backgroundColor={focused ? theme.selection : theme.background} flexShrink={0}>
+      <text fg={theme.accent} marginBottom={1}>{sanitizeText(plan.title)}</text>
       {plan.tasks.map((task, index) => {
         const agent = team.find((role) => role.name === task.agent);
         return (
           <text key={task.id} fg={index === selectedTask ? theme.accent : theme.text}>
-            {sanitizeText(`  ${index + 1}  ${task.title}  ${task.agent}  ${task.model ?? agent?.model ?? "missing"}${task.after.length ? `  after ${task.after.join(",")}` : ""}`)}
+            {sanitizeText(`${index + 1}  ${task.title}  ${task.agent}  ${task.model ?? agent?.model ?? "missing"}${task.after.length ? `  after ${task.after.join(",")}` : ""}`)}
           </text>
         );
       })}
-      <text fg={focused ? theme.accent : theme.dim}>
-        {focused && !ready
-          ? "reading…"
-          : `${bindingLabel(keys.approve)} approve   ${keys.edit} edit   ${keys.model} model   ${keys.tools} tools   ${keys.discard} discard`}
-      </text>
+      <box marginTop={1}>
+        <text fg={focused ? theme.accent : theme.dim}>
+          {focused && !ready
+            ? "reading…"
+            : `${bindingLabel(keys.approve)} approve   ${keys.edit} edit   ${keys.model} model   ${keys.tools} tools   ${keys.discard} discard`}
+        </text>
+      </box>
     </box>
   );
 }
@@ -107,73 +115,75 @@ export function ChatScreen(props: ChatScreenProps) {
   const compact = props.width < 100;
   const running = props.team.filter((agent) => agent.status === "running").length;
   const planReady = planKeysReady(props.planCreatedAt, props.now);
+  const coordinator = props.team.find((agent) => agent.name === "lead") ?? props.team[0];
   return (
     <box flexDirection="column" flexGrow={1} paddingLeft={2} paddingRight={2} paddingTop={1}>
-      <box flexDirection="row" justifyContent="space-between">
-        <text fg={theme.dim}>{sanitizeText(`${props.projectName} · ${props.branch}`)}</text>
-        <text fg={theme.dim}>{`${running} running`}</text>
+      <box flexDirection="row" justifyContent="space-between" marginBottom={1}>
+        <box flexDirection="row">
+          <text fg={theme.accent}>quietcrew  </text>
+          <text fg={theme.text}>{sanitizeText(props.projectName)}</text>
+          <text fg={theme.dim}>{sanitizeText(` · ${props.branch}`)}</text>
+        </box>
+        <text fg={running ? theme.accent : theme.dim}>{`${running} running`}</text>
       </box>
-      <box marginTop={1} marginBottom={1}>
-        {props.sidebarVisible && compact && <Sidebar team={props.team} symbols={props.symbols} compact usage={props.usage} />}
-      </box>
-      <box flexDirection="row" flexGrow={1}>
+      {props.sidebarVisible && compact && <Sidebar team={props.team} symbols={props.symbols} compact usage={props.usage} />}
+      <box flexDirection="row" flexGrow={1} marginTop={1}>
         <box flexDirection="column" flexGrow={1} paddingRight={compact ? 0 : 3}>
-          {props.messages.slice(-8).map((message) => (
-            <box key={message.id} flexDirection="column" marginBottom={1}>
-              <text fg={message.author === "you" ? theme.accent : theme.dim}>{message.author}</text>
-              <text fg={theme.text}>{sanitizeText(message.text)}</text>
-            </box>
-          ))}
-          {props.pending && <text fg={theme.accent}>● lead is thinking</text>}
-          {props.permission && (
-            <box flexDirection="column" marginTop={1} marginBottom={1}>
-              <text fg={theme.warn}>{sanitizeText(props.permission.title)}</text>
-              <text fg={theme.text}>{sanitizeText(props.permission.command)}</text>
+          <box flexDirection="column" flexGrow={1}>
+            {props.messages.slice(-8).map((message) => (
+              <box key={message.id} flexDirection="column" marginBottom={1}>
+                <text fg={message.author === "lead" ? theme.accent : message.author === "you" ? theme.text : theme.dim}>
+                  {message.author}
+                </text>
+                <text fg={message.author === "you" ? theme.dim : theme.text}>{sanitizeText(message.text)}</text>
+              </box>
+            ))}
+            {props.pending && <text fg={theme.accent}>● lead is thinking</text>}
+            {props.permission && (
+              <box flexDirection="column" marginTop={1} marginBottom={1} paddingLeft={1} backgroundColor={theme.selection} flexShrink={0}>
+                <text fg={theme.warn} marginBottom={1}>{sanitizeText(props.permission.title)}</text>
+                <text fg={theme.text}>{sanitizeText(props.permission.command)}</text>
+                <box marginTop={1}>
+                  <text fg={theme.accent}>
+                    {planKeysReady(props.permissionCreatedAt, props.now)
+                      ? `enter allow once${props.permission.canRun ? "   r allow for this run" : ""}   d deny`
+                      : "reading…"}
+                  </text>
+                </box>
+                {!props.permissionFocused && <text fg={theme.warn}>tab to answer</text>}
+              </box>
+            )}
+            {props.plan && (
+              <PlanCard
+                plan={props.plan}
+                focused={props.planFocused}
+                ready={planReady}
+                team={props.team}
+                selectedTask={props.planTask}
+              />
+            )}
+            {props.planTools && props.plan && (
               <text fg={theme.dim}>
-                {planKeysReady(props.permissionCreatedAt, props.now)
-                  ? `enter allow once${props.permission.canRun ? "   r allow for this run" : ""}   d deny`
-                  : "reading…"}
+                {sanitizeText(props.plan.tasks.map((task) => `${task.id}: ${task.use.length ? task.use.join(", ") : "no connections"}`).join("  ·  "))}
               </text>
-              {!props.permissionFocused && <text fg={theme.warn}>tab to answer</text>}
-            </box>
-          )}
-          {props.plan && (
-            <PlanCard
-              plan={props.plan}
-              focused={props.planFocused}
-              ready={planReady}
-              team={props.team}
-              selectedTask={props.planTask}
-            />
-          )}
-          {props.planTools && props.plan && (
-            <text fg={theme.dim}>
-              {sanitizeText(props.plan.tasks.map((task) => `${task.id}: ${task.use.length ? task.use.join(", ") : "no connections"}`).join("  ·  "))}
-            </text>
-          )}
-          {props.plan && !props.planFocused && <text fg={theme.warn}>tab to answer</text>}
-          {props.notice && <text fg={theme.warn}>{sanitizeText(props.notice)}</text>}
+            )}
+            {props.plan && !props.planFocused && <text fg={theme.warn}>tab to answer</text>}
+            {props.notice && <text fg={theme.warn}>{sanitizeText(props.notice)}</text>}
+          </box>
         </box>
         {props.sidebarVisible && !compact && <Sidebar team={props.team} symbols={props.symbols} compact={false} usage={props.usage} />}
       </box>
-      <box flexDirection="row" justifyContent="space-between" marginTop={1}>
-        <box flexDirection="row" flexGrow={1}>
-          <text fg={theme.accent}>› </text>
-          <input
-            value={props.input}
-            focused={!props.planFocused}
-            onInput={props.onInput}
-            onSubmit={props.onSubmit}
-            placeholder="ask anything, or @agent"
-            placeholderColor={theme.dim}
-            textColor={theme.text}
-            focusedTextColor={theme.text}
-            backgroundColor={theme.background}
-            focusedBackgroundColor={theme.background}
-          />
-        </box>
-        <text fg={theme.dim}>{`${bindingLabel(keys.menu)} menu`}</text>
-      </box>
+      <Composer
+        value={props.input}
+        focused={!props.planFocused && !props.permissionFocused}
+        pending={props.pending}
+        coordinator={coordinator?.name ?? "lead"}
+        provider={coordinator?.provider ?? "unknown"}
+        effort={coordinator?.effort ?? "default"}
+        width={props.width}
+        onInput={props.onInput}
+        onSubmit={props.onSubmit}
+      />
     </box>
   );
 }

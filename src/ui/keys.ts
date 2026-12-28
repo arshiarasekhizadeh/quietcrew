@@ -9,6 +9,7 @@ export const keys = {
   stop: "ctrl+x",
   quit: "ctrl+c",
   approve: "return",
+  newline: "ctrl+j",
   edit: "e",
   discard: "x",
   tools: "t",
@@ -28,15 +29,18 @@ export type KeyBinding = (typeof keys)[keyof typeof keys];
 const ambiguous = new Set(["ctrl+m", "ctrl+i", "ctrl+h", "ctrl+["]);
 
 export function validBinding(binding: string): boolean {
-  return !ambiguous.has(binding) && /^(ctrl\+.|.|up|down|left|right|return|escape|tab|space)$/.test(binding);
+  return !ambiguous.has(binding) && /^(?:(?:ctrl|shift|meta)\+)*(?:.|up|down|left|right|return|escape|tab|space)$/.test(binding);
 }
 
 export function matchesKey(event: KeyEvent, binding: KeyBinding): boolean {
-  if (binding.startsWith("ctrl+")) {
-    return event.ctrl && event.name === binding.slice(5);
-  }
+  const parts = binding.split("+");
+  const name = parts.at(-1);
+  const ctrl = parts.includes("ctrl");
+  const shift = parts.includes("shift");
+  const meta = parts.includes("meta");
+  if (event.ctrl !== ctrl || event.shift !== shift || event.meta !== meta) return false;
   if (binding === "space") return event.name === "space" || event.sequence === " ";
-  return !event.ctrl && !event.meta && event.name === binding;
+  return event.name === name;
 }
 
 export function bindingLabel(binding: KeyBinding): string {

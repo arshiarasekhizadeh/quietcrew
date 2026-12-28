@@ -13,6 +13,7 @@
   "files": [
     "src",
     "test/fake-agent.ts",
+    "docs/demo.gif",
     "examples",
     "README.md",
     "LICENSE"
