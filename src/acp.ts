@@ -204,9 +204,15 @@ export class AcpSession {
     return this.agent.request("quota/status", {});
   }
 
-  get models(): string[] {
+  get modelOptions(): { id: string; label: string }[] {
     const model = findConfigOption(this.configOptions, "model");
-    return model && model.type === "select" ? selectValues(model) : [];
+    return model && model.type === "select"
+      ? selectEntries(model).map((item) => ({ id: item.value, label: item.name }))
+      : [];
+  }
+
+  get models(): string[] {
+    return this.modelOptions.map((model) => model.id);
   }
 
   get efforts(): string[] {
@@ -440,10 +446,12 @@ function currentValue(option: SessionConfigOption | undefined): string | undefin
   return option.currentValue;
 }
 
+function selectEntries(option: SessionConfigOption & { type: "select" }) {
+  return option.options.flatMap((item) => "options" in item ? item.options : [item]);
+}
+
 function selectValues(option: SessionConfigOption & { type: "select" }): string[] {
-  return option.options.flatMap((item) =>
-    "options" in item ? item.options.map((value) => value.value) : [item.value],
-  );
+  return selectEntries(option).map((item) => item.value);
 }
 
 async function terminateGroup(

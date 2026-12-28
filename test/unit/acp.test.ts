@@ -57,6 +57,10 @@ describe("ACP sessions", () => {
 
   test("an unavailable model asks instead of substituting", async () => {
     const { session } = await fake("normal");
+    expect(session.modelOptions).toEqual([
+      { id: "fake/claude", label: "Fake Claude" },
+      { id: "fake/claude-review", label: "Fake Claude Review" },
+    ]);
     await session.configure({ mode: "default" });
     expect(session.configure({ model: "not-a-live-model" })).rejects.toThrow("Could not set model");
     await expectNoProcess(session);

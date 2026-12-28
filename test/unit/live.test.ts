@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { agentForTask, assertRunnablePlan, LiveBackend, roleFromAgent, toolServerModulePath } from "../../src/live.ts";
+import { agentForTask, assertRunnablePlan, LiveBackend, availableProviders, roleFromAgent, toolServerModulePath } from "../../src/live.ts";
 import type { PlanContext } from "../../src/plan.ts";
 import type { AgentConfig } from "../../src/config.ts";
 
@@ -15,6 +15,14 @@ const context: PlanContext = {
 };
 
 describe("live run validation", () => {
+  test("keeps unassigned installed providers available in the model picker", () => {
+    expect(availableProviders(
+      [{ provider: "opencode" }],
+      { providers: {} },
+      ["codex", "antigravity"],
+    )).toEqual(["codex", "antigravity", "opencode"]);
+  });
+
   test("rejects access violations and cycles before starting", () => {
     expect(() => assertRunnablePlan({
       title: "Unsafe",

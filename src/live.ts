@@ -17,12 +17,13 @@ import { detectWorkspace, sharedModeNotice, WorkspaceConflictError, WorktreeRun 
 import {
   adapterDirectory,
   assertProviderAccess,
-  cliModels,
+  detectInstalledProviders,
   loadProviderCatalog,
   providerCommand,
   providerUsage,
   providers,
   type ProviderName,
+  type ProviderCatalog,
 } from "./providers.ts";
 import type {
   AgentRole,
@@ -54,6 +55,18 @@ export function agentForTask<T extends { model?: string; effort?: string }>(agen
   return { ...agent, model: task.model ?? agent.model, effort: task.effort ?? agent.effort };
 }
 
+export function availableProviders(
+  agents: Array<Pick<AgentConfig, "provider">>,
+  config: Pick<QuietcrewConfig, "providers">,
+  installed = detectInstalledProviders(),
+): ProviderName[] {
+  return [...new Set([
+    ...installed,
+    ...agents.map((agent) => agent.provider as ProviderName),
+    ...Object.keys(config.providers) as ProviderName[],
+  ])];
+}
+
 export class LiveBackend implements Backend {
   private coordinator?: AcpSession;
   private coordinatorAgent?: AgentConfig;
@@ -78,7 +91,7 @@ export class LiveBackend implements Backend {
     private config: QuietcrewConfig,
     private agents: AgentConfig[],
     private roles: AgentRole[],
-    private readonly catalogs: Partial<Record<ProviderName, { models: string[]; effort?: string; efforts?: string[] }>>,
+    private readonly catalogs: Partial<Record<ProviderName, ProviderCatalog>>,
     private readonly mcp: Record<string, McpConnection>,
     private readonly tools: Record<string, ScriptTool>,
     private readonly loader: ConfigLoader,
@@ -97,7 +110,7 @@ export class LiveBackend implements Backend {
       else agents.push(agent);
     }
     if (!agents.length && !pendingProjectAgents.length) throw new Error("No agents are configured");
-    const installed = [...new Set(agents.map((agent) => agent.provider as ProviderName))];
+    const installed = availableProviders(agents, config);
     const catalogs = await catalogsWithCache(installed, cwd, config);
     const roles = agents.map(roleFromAgent);
     const mcp = Object.fromEntries(Object.entries(config.mcp).map(([name, value]) => [
@@ -214,13 +227,14 @@ export class LiveBackend implements Backend {
       (catalog?.models ?? []).map((id) => ({
         provider,
         id,
+        label: catalog?.labels?.[id],
         efforts: catalog?.efforts ?? (catalog?.effort ? [catalog.effort] : []),
       })),
     ]));
   }
 
   async usage(): Promise<UsageLimit[]> {
-    const installed = [...new Set(this.agents.map((agent) => agent.provider as ProviderName))];
+    const installed = availableProviders(this.agents, this.config);
     return (await Promise.all(installed.map((provider) =>
       provider in providers
         ? providerUsage(provider, this.cwd)
@@ -649,20 +663,27 @@ export class LiveBackend implements Backend {
     }
   }
 
+  private appendAgentTranscript(agent: string, text: string): void {
+    const combined = `${this.transcripts.get(agent) ?? ""}${text}`;
+    this.transcripts.set(agent, combined.slice(-100_000));
+  }
+
   private collectText(session: AcpSession): string {
     return this.textBuffers.get(session) ?? "";
   }
 
   private readonly textBuffers = new Map<AcpSession, string>();
+  private readonly transcripts = new Map<string, string>();
+  private readonly toolTranscriptStates = new Map<string, string>();
 }
 
 async function catalogsWithCache(
   installed: ProviderName[],
   cwd: string,
   config: QuietcrewConfig,
-): Promise<Partial<Record<ProviderName, { models: string[]; effort?: string; efforts?: string[] }>>> {
+): Promise<Partial<Record<ProviderName, ProviderCatalog>>> {
   const cachePath = join(configPaths().state, "model-catalog.json");
-  const cached = JSON.parse(await readFile(cachePath, "utf8").catch(() => "{}")) as Record<string, { models: string[]; effort?: string; efforts?: string[] }>;
+  const cached = JSON.parse(await readFile(cachePath, "utf8").catch(() => "{}")) as Record<string, ProviderCatalog>;
   const results = await Promise.allSettled(installed.map((provider) => catalogForProvider(provider, cwd, config)));
   const catalogs: typeof cached = {};
   for (let index = 0; index < installed.length; index += 1) {
@@ -680,7 +701,7 @@ async function catalogForProvider(
   provider: ProviderName,
   cwd: string,
   config: QuietcrewConfig,
-): Promise<{ models: string[]; effort?: string; efforts?: string[] }> {
+): Promise<ProviderCatalog> {
   if (provider in providers) return loadProviderCatalog(provider, cwd);
   const custom = config.providers[provider] as { command?: unknown } | undefined;
   if (!Array.isArray(custom?.command)) throw new Error(`Unknown provider ${provider}`);
@@ -694,6 +715,7 @@ async function catalogForProvider(
     await session.listOptions();
     return {
       models: session.models,
+      labels: Object.fromEntries(session.modelOptions.map((model) => [model.id, model.label])),
       effort: session.selectedConfig.effort,
       efforts: session.efforts,
     };

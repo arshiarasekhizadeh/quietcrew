@@ -211,7 +211,12 @@ export async function cliModels(name: ProviderName): Promise<string[]> {
     .filter(Boolean);
 }
 
-export type ProviderCatalog = { models: string[]; effort?: string; efforts?: string[] };
+export type ProviderCatalog = {
+  models: string[];
+  labels?: Record<string, string>;
+  effort?: string;
+  efforts?: string[];
+};
 
 export async function loadProviderCatalog(name: ProviderName, cwd: string): Promise<ProviderCatalog> {
   const { command, env } = providerCommand(name, adapterDirectory(), cwd, "read");
@@ -224,8 +229,10 @@ export async function loadProviderCatalog(name: ProviderName, cwd: string): Prom
   });
   try {
     await session.listOptions();
-    const models = session.models.length ? session.models : await cliModels(name);
-    return { models, effort: session.selectedConfig.effort, efforts: session.efforts };
+    const options = session.modelOptions;
+    const models = options.length ? options.map((model) => model.id) : await cliModels(name);
+    const labels = Object.fromEntries(options.map((model) => [model.id, model.label]));
+    return { models, labels, effort: session.selectedConfig.effort, efforts: session.efforts };
   } finally {
     await session.dispose();
   }
@@ -354,6 +361,9 @@ export async function providerUsage(
     onPermission: () => "deny",
   });
   try {
+    // Claude reads subscription usage through a live query; before session/new
+    // its ACP quota snapshot is always empty.
+    if (name === "claude") await session.newSession();
     const raw = await session.quotaStatus();
     return raw === undefined
       ? [{ provider: name, label: name, error: "not reported" }]

@@ -45,6 +45,7 @@ export type ChatItem = {
 export type ModelChoice = {
   provider: string;
   id: string;
+  label?: string;
   efforts: string[];
 };
 

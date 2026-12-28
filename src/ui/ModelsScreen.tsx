@@ -12,6 +12,7 @@ export type ModelsScreenProps = {
   onChange(team: AgentRole[]): void;
   onClose(): void;
   providerFilter?: string;
+  initialRow?: number;
   onOverride?(model: ModelChoice, effort?: string): void;
 };
 
@@ -22,13 +23,13 @@ export function allModels(catalog: ModelCatalog): ModelChoice[] {
 export function filterModels(catalog: ModelCatalog, query: string): ModelChoice[] {
   const needle = query.trim().toLowerCase();
   return allModels(catalog).filter((choice) =>
-    `${choice.provider}/${choice.id}`.toLowerCase().includes(needle),
+    `${choice.provider}/${choice.id} ${choice.label ?? ""}`.toLowerCase().includes(needle),
   );
 }
 
-export function ModelsScreen({ team, catalog, onChange, onClose, providerFilter, onOverride }: ModelsScreenProps) {
+export function ModelsScreen({ team, catalog, onChange, onClose, providerFilter, initialRow = 0, onOverride }: ModelsScreenProps) {
   const theme = useTheme();
-  const [row, setRow] = useState(0);
+  const [row, setRow] = useState(initialRow);
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [preset, setPreset] = useState("balanced");
   const [search, setSearch] = useState("");
@@ -39,6 +40,9 @@ export function ModelsScreen({ team, catalog, onChange, onClose, providerFilter,
     () => filterModels(catalog, search).filter((model) => !providerFilter || model.provider === providerFilter),
     [catalog, search, providerFilter],
   );
+  const pageSize = 6;
+  const pageStart = Math.floor(choice / pageSize) * pageSize;
+  const visibleModels = matches.slice(pageStart, pageStart + pageSize);
   const active = team[row] ?? team[0];
 
   function targets(index: number): number[] {
@@ -160,12 +164,14 @@ export function ModelsScreen({ team, catalog, onChange, onClose, providerFilter,
         <text fg={theme.dim}>{sanitizeText(`preset  ${preset} ▾`)}</text>
       </box>
       {team.map((agent, index) => {
-        const missing = !allModels(catalog).some((model) => model.provider === agent.provider && model.id === agent.model);
+        const selectedModel = allModels(catalog).find((model) => model.provider === agent.provider && model.id === agent.model);
+        const missing = !selectedModel;
+        const modelText = selectedModel?.label ?? agent.model ?? "missing";
         const marker = selected.has(index) ? "+" : index === row ? "›" : " ";
         return (
           <box key={agent.name} flexDirection="row" backgroundColor={index === row ? theme.selection : theme.background}>
             <text fg={index === row ? theme.accent : theme.text}>
-              {sanitizeText(`${marker} ${agent.name.padEnd(12)} ${agent.provider.padEnd(12)} ${(agent.model ?? "missing").padEnd(22)}`)}
+              {sanitizeText(`${marker} ${agent.name.padEnd(12)} ${agent.provider.padEnd(12)} ${modelText.padEnd(22)}`)}
             </text>
             <text fg={missing ? theme.error : theme.dim}>
               {sanitizeText(missing ? "missing" : index === row ? `‹ ${agent.effort ?? "default"} ›` : agent.effort ?? "default")}
@@ -189,11 +195,17 @@ export function ModelsScreen({ team, catalog, onChange, onClose, providerFilter,
               focusedBackgroundColor={theme.background}
             />
           </box>
-          {matches.slice(0, 6).map((model, index) => (
-            <text key={`${model.provider}/${model.id}`} fg={index === choice ? theme.accent : theme.dim}>
-              {sanitizeText(`${index === choice ? "›" : " "} ${model.provider}/${model.id}`)}
-            </text>
-          ))}
+          {visibleModels.map((model, index) => {
+            const absoluteIndex = pageStart + index;
+            return (
+              <text key={`${model.provider}/${model.id}`} fg={absoluteIndex === choice ? theme.accent : theme.dim}>
+                {sanitizeText(`${absoluteIndex === choice ? "›" : " "} ${model.provider}/${model.id}${model.label ? ` · ${model.label}` : ""}`)}
+              </text>
+            );
+          })}
+          {matches.length > pageSize && (
+            <text fg={theme.dim}>{`${pageStart + 1}–${Math.min(pageStart + pageSize, matches.length)} of ${matches.length}`}</text>
+          )}
           {matches.length === 0 && <text fg={theme.warn}>No matching models</text>}
         </box>
       )}
