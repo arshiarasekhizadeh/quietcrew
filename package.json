@@ -1,7 +1,7 @@
 {
   "name": "quietcrew",
-  "version": "0.1.0",
-  "description": "One calm terminal where all your AI agents work as a team.",
+  "version": "0.1.1",
+  "description": "Coordinate Claude, Codex, Gemini and OpenCode agents in one calm multi-agent terminal with custom teams, MCP tools and live transcripts.",
   "type": "module",
   "license": "MIT",
   "repository": {
@@ -9,7 +9,28 @@
     "url": "git+https://github.com/arshiarasekhizadeh/quietcrew.git"
   },
   "homepage": "https://github.com/arshiarasekhizadeh/quietcrew#readme",
-  "keywords": ["ai", "agents", "acp", "terminal", "tui"],
+  "bugs": {
+    "url": "https://github.com/arshiarasekhizadeh/quietcrew/issues"
+  },
+  "keywords": [
+    "ai",
+    "ai-agents",
+    "multi-agent",
+    "agent-orchestration",
+    "claude",
+    "codex",
+    "gemini",
+    "opencode",
+    "agent-client-protocol",
+    "acp",
+    "mcp",
+    "terminal",
+    "tui",
+    "bun",
+    "typescript",
+    "developer-tools",
+    "coding-cli"
+  ],
   "files": [
     "src",
     "test/fake-agent.ts",

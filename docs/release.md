@@ -20,7 +20,7 @@
 - Packed tarball installed in a clean project with `bun add`.
 - Both `quietcrew` and `qc` binaries installed.
 - Packed `--demo` launched and exited cleanly with a fresh home and no provider accounts.
-- Distribution is through the GitHub `v0.1.0` tag and release; no npm package has been published.
+- Distribution is through npm (`quietcrew` 0.1.1) and the matching GitHub `v0.1.1` tag and release.
 - Tracked files contain no home paths or tokens. Git refs use a GitHub noreply identity.
 
 ## Independent review
@@ -35,4 +35,4 @@ A fresh read-only Claude CLI reviewer audited the core engine and UI without imp
 - Real third-party MCP services and real build scripts (the same test MCP server was verified in all four providers).
 - Legal permission to drive subscription-backed CLIs for a public tool; the README plainly marks this unconfirmed and recommends checking with Anthropic.
 
-The first public release is distributed through the GitHub `v0.1.0` tag and release notes. No npm publication was performed.
+Quietcrew is distributed through npm and GitHub releases. The current package and tag are `quietcrew` 0.1.1 and `v0.1.1`.

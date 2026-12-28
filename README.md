@@ -2,24 +2,34 @@
 
 One calm terminal where all your AI agents work as a team.
 
-Quietcrew coordinates AI CLIs through the Agent Client Protocol (ACP). A coordinator proposes a plan and approval is required by default; optional Auto mode can approve plans and commands explicitly. Each agent can have its own provider, model, instructions, connections and fallback.
+Quietcrew is an open-source, keyboard-first **multi-agent terminal for Claude Code, OpenAI Codex, Google Gemini (through Antigravity), OpenCode and ACP-compatible agents**. Build custom AI teams, assign models and MCP tools, inspect live agent work, and keep Git worktrees unchanged until you apply the result.
 
-![Quietcrew fake-agent demo](docs/demo.gif)
+A coordinator proposes a plan and approval is required by default; optional Auto mode can approve plans and commands explicitly. Each agent can have its own provider, model, instructions, connections and fallback.
 
-[Provider verification](docs/providers.md) · [Engine verification](docs/engine.md) · [v0.1.0 release notes](docs/releases/v0.1.0.md)
+## Why Quietcrew
+
+- Coordinate multiple AI coding CLIs through the open Agent Client Protocol.
+- Customize every agent for coding, game development, research, writing, design and other workflows.
+- Watch current tasks, commands and live transcripts in a calm keyboard-driven TUI.
+- Use MCP servers, custom script tools, model presets, usage limits and per-agent fallbacks.
+- Review parallel worktree changes before applying them, or run fully automatically with explicit Auto mode.
+
+![Quietcrew fake-agent demo](https://raw.githubusercontent.com/arshiarasekhizadeh/quietcrew/main/docs/demo.gif)
+
+[Provider verification](https://github.com/arshiarasekhizadeh/quietcrew/blob/main/docs/providers.md) · [Engine verification](https://github.com/arshiarasekhizadeh/quietcrew/blob/main/docs/engine.md) · [v0.1.1 release notes](https://github.com/arshiarasekhizadeh/quietcrew/blob/main/docs/releases/v0.1.1.md)
 
 ## Install
 
 Requirements: Linux or macOS, Bun 1.3.14 or newer, and Node.js 22 or newer for provider adapters.
 
-Install the v0.1.0 GitHub release:
+Install the current release from npm:
 
 ```sh
-bun install -g arshiarasekhizadeh/quietcrew#v0.1.0
+bun install -g quietcrew
 quietcrew
 ```
 
-Or install a local checkout with `bun install -g /absolute/path/to/quietcrew`. Quietcrew is not currently published to npm.
+You can also install the GitHub `v0.1.1` tag with `bun install -g arshiarasekhizadeh/quietcrew#v0.1.1`, or a local checkout with `bun install -g /absolute/path/to/quietcrew`.
 
 The short command is `qc`. For a completely account-free tour:
 
