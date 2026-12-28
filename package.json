@@ -34,7 +34,7 @@
   "files": [
     "src",
     "test/fake-agent.ts",
-    "docs/demo.gif",
+    "docs/demo.mp4",
     "examples",
     "README.md",
     "LICENSE"
