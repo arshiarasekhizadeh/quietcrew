@@ -16,11 +16,11 @@
 
 ## Packaging
 
-- `npm pack --dry-run`: 34 intended files only.
+- `npm pack --dry-run`: 38 intended files only.
 - Packed tarball installed in a clean project with `bun add`.
 - Both `quietcrew` and `qc` binaries installed.
 - Packed `--demo` launched and exited cleanly with a fresh home and no provider accounts.
-- `quietcrew` was still unused on npm when checked; nothing was published.
+- Distribution is through the GitHub `v0.1.0` tag and release; no npm package has been published.
 - Tracked files contain no home paths or tokens. Git refs use a GitHub noreply identity.
 
 ## Independent review
@@ -35,4 +35,4 @@ A fresh read-only Claude CLI reviewer audited the core engine and UI without imp
 - Real third-party MCP services and real build scripts (the same test MCP server was verified in all four providers).
 - Legal permission to drive subscription-backed CLIs for a public tool; the README plainly marks this unconfirmed and recommends checking with Anthropic.
 
-No GitHub publication or npm publication was performed beyond the user-requested public repository and its commits.
+The first public release is distributed through the GitHub `v0.1.0` tag and release notes. No npm publication was performed.

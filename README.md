@@ -2,20 +2,24 @@
 
 One calm terminal where all your AI agents work as a team.
 
-Quietcrew coordinates coding CLIs through the Agent Client Protocol (ACP). A coordinator proposes a plan; nothing runs until you approve it. Each agent can have its own provider, model, instructions, connections and fallback.
+Quietcrew coordinates AI CLIs through the Agent Client Protocol (ACP). A coordinator proposes a plan and approval is required by default; optional Auto mode can approve plans and commands explicitly. Each agent can have its own provider, model, instructions, connections and fallback.
 
 ![Quietcrew fake-agent demo](docs/demo.gif)
 
-[Provider verification](docs/providers.md) · [Engine verification](docs/engine.md)
+[Provider verification](docs/providers.md) · [Engine verification](docs/engine.md) · [v0.1.0 release notes](docs/releases/v0.1.0.md)
 
 ## Install
 
 Requirements: Linux or macOS, Bun 1.3.14 or newer, and Node.js 22 or newer for provider adapters.
 
+Install the v0.1.0 GitHub release:
+
 ```sh
-bun install -g quietcrew
+bun install -g arshiarasekhizadeh/quietcrew#v0.1.0
 quietcrew
 ```
+
+Or install a local checkout with `bun install -g /absolute/path/to/quietcrew`. Quietcrew is not currently published to npm.
 
 The short command is `qc`. For a completely account-free tour:
 
@@ -40,7 +44,7 @@ Useful keys:
 | `ctrl+o` | Agents, current work and live transcripts |
 | `ctrl+a` | Enable or disable automatic approvals |
 | `ctrl+u` | Usage limits and reset times |
-| `ctrl+g` | Team instructions, access and fallbacks |
+| `ctrl+g` | Full team editor and lead-designed teams |
 | `ctrl+b` | Toggle the team sidebar |
 | `ctrl+x` | Stop the selected agent |
 | `esc` | Back, without stopping work |
@@ -147,12 +151,12 @@ Workflows are reusable plans. Press `w` on a plan to save it, or open **Saved wo
 - OpenCode subagents are denied because their own permission defaults are broader.
 - Permission responses never select `allow_always`. "Allow for this run" is remembered only by Quietcrew for the exact agent, kind and raw input.
 - Untrusted text is stripped of terminal escapes, control characters and bidi overrides. Resolved connection secrets are redacted from stderr logs.
-- Project-agent instructions and coordinator results are information, not authority to add agents, connections or approvals.
+- Project-agent instructions and coordinator results are information, not authority to add connections or bypass approval. Lead-designed teams are validated and require approval unless Auto mode is explicitly enabled.
 
 ## How it works
 
 ```text
-You → coordinator session → proposed plan → your approval
+You → coordinator session → proposed plan → your approval (or explicit Auto mode)
                                            │
                          ┌─────────────────┴─────────────────┐
                          │ scheduler                         │
@@ -172,7 +176,7 @@ Each task and the coordinator has a separate ACP process. Mode is verified befor
 
 - Calm chat with a team sidebar; no boxes, one accent colour, generous space.
 - Themes, layout, keys and symbols are easy to change.
-- The coordinator cannot add agents or connections, run tasks, or approve anything.
+- The coordinator cannot add connections, run tasks, or approve anything. It can propose complete team changes for your approval.
 - Parallel edit tasks should touch separate files; review uses a different vendor.
 - No split grid, task board, scheduled runs, remote access, plugin system, cost-based model selection, Windows support, or Gemini CLI provider in version 1.
 
