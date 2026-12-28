@@ -297,6 +297,16 @@ export async function updateAgentFile(agent: AgentConfig): Promise<void> {
   await atomicWrite(agent.path, `${match[1]}${frontmatter}${match[3]}${agent.instructions}`);
 }
 
+export async function saveAgentFile(agent: AgentConfig, env = process.env): Promise<void> {
+  const paths = configPaths(env);
+  const { path: _path, hash: _hash, project: _project, warnings: _warnings, instructions, ...frontmatter } = agent;
+  const yaml = Bun.YAML.stringify(frontmatter, null, 2);
+  await atomicWrite(
+    join(paths.agents, `${agent.name}.md`),
+    `---\n${yaml}${yaml.endsWith("\n") ? "" : "\n"}---\n${instructions}`,
+  );
+}
+
 export async function saveInitialConfig(
   config: QuietcrewConfig,
   agents: AgentConfig[],
@@ -304,13 +314,7 @@ export async function saveInitialConfig(
 ): Promise<void> {
   const paths = configPaths(env);
   await atomicWrite(paths.config, Bun.YAML.stringify(config, null, 2));
-  for (const agent of agents) {
-    const { path: _path, hash: _hash, project: _project, warnings: _warnings, instructions, ...frontmatter } = agent;
-    await atomicWrite(
-      join(paths.agents, `${agent.name}.md`),
-      `---\n${Bun.YAML.stringify(frontmatter, null, 2)}---\n${instructions}`,
-    );
-  }
+  for (const agent of agents) await saveAgentFile(agent, env);
 }
 
 export async function atomicWrite(path: string, content: string): Promise<void> {

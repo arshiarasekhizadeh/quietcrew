@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { doctorReport, firstRunSetup, openCodeModelWarning } from "../../src/providers.ts";
-import { configPaths } from "../../src/config.ts";
+import { configPaths, loadAgents } from "../../src/config.ts";
 
 async function environment(): Promise<{ root: string; env: NodeJS.ProcessEnv }> {
   const root = await mkdtemp(join(tmpdir(), "quietcrew-home-"));
@@ -30,6 +30,7 @@ describe("first run and doctor", () => {
         expect(result.team).toHaveLength(installed.length ? 6 : 0);
         if (installed.length === 1) expect(result.team.every((agent) => agent.provider === "codex")).toBe(true);
         expect(await readFile(configPaths(env).config, "utf8")).toContain("version: 1");
+        expect((await loadAgents(root, env)).agents).toHaveLength(result.team.length);
         const report = await doctorReport({ env, installed: [...installed] });
         expect(report.join("\n")).toContain("Config: valid");
       } finally {
