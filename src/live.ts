@@ -1,5 +1,5 @@
 import { AcpSession } from "./acp.ts";
-import { ConfigLoader, configPaths, loadAgents, projectAgentApproved, approveProjectAgent, updateAgentFile, atomicWrite, type AgentConfig, type QuietcrewConfig } from "./config.ts";
+import { ConfigLoader, configPaths, loadAgents, projectAgentApproved, approveProjectAgent, updateAgentFile, saveAgentFile, atomicWrite, type AgentConfig, type QuietcrewConfig } from "./config.ts";
 import {
   messageContent,
   mcpSecrets,
@@ -34,8 +34,8 @@ import type {
   UsageLimit,
   PermissionPresentation,
 } from "./ui/types.ts";
-import { readFile, readdir } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { readFile, readdir, unlink } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { RequestPermissionRequest, ToolCallUpdate } from "@agentclientprotocol/sdk";
 
@@ -149,16 +149,42 @@ export class LiveBackend implements Backend {
   }
 
   async updateTeam(team: AgentRole[]): Promise<void> {
+    if (team.length < 1 || team.length > 12) throw new Error("Teams need between 1 and 12 agents");
+    const names = new Set<string>();
+    for (const role of team) {
+      if (!/^[a-z][a-z0-9-]*$/.test(role.name)) throw new Error(`Invalid agent name ${role.name}`);
+      if (names.has(role.name)) throw new Error(`Duplicate agent ${role.name}`);
+      if (!role.purpose.trim()) throw new Error(`${role.name}: add a purpose`);
+      names.add(role.name);
+    }
+    const previousAgents = this.agents;
+    const removed = previousAgents.filter((agent) => !names.has(agent.name));
+    if (removed.some((agent) => agent.project)) {
+      throw new Error("Project agents must be removed from the project's .quietcrew/agents directory");
+    }
     const updated = team.map((role) => {
-      const existing = this.agents.find((agent) => agent.name === role.name);
-      if (!existing) throw new Error(`Unknown agent ${role.name}`);
+      const existing = previousAgents.find((agent) => agent.name === role.name);
+      const base: AgentConfig = existing ?? {
+        name: role.name,
+        about: role.purpose,
+        provider: role.provider,
+        access: role.access,
+        use: [],
+        instructions: role.instructions ?? role.purpose,
+        path: join(configPaths().agents, `${role.name}.md`),
+        hash: "",
+        project: false,
+        warnings: [],
+      };
       return {
-        ...existing,
+        ...base,
+        name: role.name,
+        about: role.purpose,
         provider: role.provider,
         model: role.model,
         effort: role.effort,
         access: role.access,
-        fallback: role.fallback,
+        fallback: role.fallback && names.has(role.fallback) ? role.fallback : undefined,
         use: role.use ?? [],
         instructions: role.instructions ?? role.purpose,
       };
@@ -166,14 +192,16 @@ export class LiveBackend implements Backend {
     const signature = (agents: AgentConfig[]) => JSON.stringify(agents.map((agent) => [
       agent.name, agent.provider, agent.model, agent.effort, agent.access, agent.fallback, agent.use, agent.instructions,
     ]));
-    if (signature(updated) === signature(this.agents)) return;
-    const previousAgents = this.agents;
-    const coordinatorChanged = previousAgents.find((agent) => agent.name === this.coordinatorAgent?.name) !== undefined
-      && signature(previousAgents.filter((agent) => agent.name === this.coordinatorAgent?.name))
-        !== signature(updated.filter((agent) => agent.name === this.coordinatorAgent?.name));
+    if (signature(updated) === signature(previousAgents)) return;
+    const coordinatorChanged = this.coordinator !== undefined && signature(updated) !== signature(previousAgents);
     for (const agent of updated) {
       const previous = previousAgents.find((candidate) => candidate.name === agent.name);
-      if (!agent.project && signature([agent]) !== signature([previous!])) await updateAgentFile(agent);
+      if (agent.project || (previous && signature([agent]) === signature([previous]))) continue;
+      if (previous) await updateAgentFile(agent);
+      else await saveAgentFile(agent);
+    }
+    for (const agent of removed) {
+      if (dirname(agent.path) === configPaths().agents) await unlink(agent.path);
     }
     this.roles = team.map((role) => ({ ...role }));
     this.agents = updated;

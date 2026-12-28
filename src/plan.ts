@@ -17,8 +17,25 @@ const planSchema = z.object({
   tasks: z.array(taskSchema).min(1).max(12),
 });
 
+const teamAgentSchema = z.object({
+  name: z.string().regex(/^[a-z][a-z0-9-]*$/),
+  purpose: z.string().min(1),
+  provider: z.string().min(1),
+  model: z.string().optional(),
+  effort: z.string().optional(),
+  access: z.enum(["read", "edit"]),
+  fallback: z.string().optional(),
+  use: z.array(z.string()).default([]),
+  instructions: z.string().min(1).optional(),
+});
+
+const teamProposalSchema = z.object({
+  agents: z.array(teamAgentSchema).min(1).max(12),
+});
+
 export type PlannedTask = z.infer<typeof taskSchema>;
 export type ApprovedPlan = z.infer<typeof planSchema>;
+export type TeamProposalAgent = z.infer<typeof teamAgentSchema>;
 export type PlanAgent = {
   name: string;
   provider: string;
@@ -34,6 +51,59 @@ export type PlanParseResult =
   | { kind: "chat"; text: string }
   | { kind: "valid"; plan: ApprovedPlan; raw: string }
   | { kind: "invalid"; errors: string[]; raw: string };
+
+export type TeamParseResult =
+  | { kind: "chat"; text: string }
+  | { kind: "valid"; agents: TeamProposalAgent[]; raw: string }
+  | { kind: "invalid"; errors: string[]; raw: string };
+
+export function parseCoordinatorTeam(reply: string, context: PlanContext): TeamParseResult {
+  const blocks = [...reply.matchAll(/```quietcrew-team\s*\n([\s\S]*?)```/g)];
+  const block = blocks.at(-1);
+  if (!block) return { kind: "chat", text: reply };
+  const raw = block[1] ?? "";
+  let json: unknown;
+  try {
+    json = JSON.parse(raw);
+  } catch (error) {
+    return { kind: "invalid", raw, errors: [`Team proposal is not JSON: ${error instanceof Error ? error.message : String(error)}`] };
+  }
+  const parsed = teamProposalSchema.safeParse(json);
+  if (!parsed.success) {
+    return {
+      kind: "invalid",
+      raw,
+      errors: parsed.error.issues.map((issue) => `${issue.path.join(".") || "team"}: ${issue.message}`),
+    };
+  }
+  const errors = validateTeamProposal(parsed.data.agents, context);
+  return errors.length ? { kind: "invalid", raw, errors } : { kind: "valid", agents: parsed.data.agents, raw };
+}
+
+export function validateTeamProposal(agents: TeamProposalAgent[], context: PlanContext): string[] {
+  const errors: string[] = [];
+  const names = new Set<string>();
+  const connections = new Set(context.connections);
+  for (const agent of agents) {
+    if (names.has(agent.name)) errors.push(`${agent.name}: duplicate agent name`);
+    names.add(agent.name);
+    const providerKnown = agent.provider in context.models || context.agents.some((item) => item.provider === agent.provider);
+    if (!providerKnown) errors.push(`${agent.name}: unknown provider ${agent.provider}`);
+    if (agent.model && (context.models[agent.provider] ?? []).length && !context.models[agent.provider]!.includes(agent.model)) {
+      errors.push(`${agent.name}: model ${agent.model} is not available for ${agent.provider}`);
+    }
+    if (agent.effort && (context.efforts[agent.provider] ?? []).length && !context.efforts[agent.provider]!.includes(agent.effort)) {
+      errors.push(`${agent.name}: effort ${agent.effort} is not available for ${agent.provider}`);
+    }
+    if (agent.fallback && !agents.some((item) => item.name === agent.fallback)) {
+      errors.push(`${agent.name}: unknown fallback ${agent.fallback}`);
+    }
+    for (const connection of agent.use) {
+      if (!connections.has(connection)) errors.push(`${agent.name}: unregistered connection ${connection}`);
+    }
+  }
+  return [...new Set(errors)];
+}
 
 export function parseCoordinatorPlan(reply: string, context: PlanContext): PlanParseResult {
   const blocks = [...reply.matchAll(/```quietcrew-plan\s*\n([\s\S]*?)```/g)];
@@ -140,12 +210,14 @@ export class CoordinatorPlanFlow {
 export function coordinatorInstructions(
   team: Array<PlanAgent & { purpose: string; model: string }>,
   connections: Array<{ name: string; about: string }>,
+  models: Record<string, string[]> = {},
 ): string {
   const roles = team.map((agent) =>
     `${agent.name}: ${agent.purpose}; provider ${agent.provider}; model ${agent.model}; access ${agent.access}`,
   ).join("\n");
   const tools = connections.map((connection) => `${connection.name}: ${connection.about}`).join("\n") || "none";
-  return `You are the Quietcrew coordinator. Reply normally to questions. Propose work only in the last fenced code block tagged quietcrew-plan. Nothing runs until the user approves it. Keep tasks small, assign parallel edit tasks separate files, use a different vendor for review, and never claim to have run tasks. You cannot add agents or connections or approve anything.\n\nTeam:\n${roles}\n\nConnections:\n${tools}\n\nPlan shape: {"title":"...","tasks":[{"id":"t1","title":"...","agent":"...","mode":"edit","after":[],"use":[],"instructions":"self-contained instructions","model":"optional","effort":"optional"}]}`;
+  const available = Object.entries(models).map(([provider, ids]) => `${provider}: ${ids.join(", ")}`).join("\n") || "Use the current team providers and models";
+  return `You are the Quietcrew coordinator. Reply normally to questions. Propose work only in the last fenced code block tagged quietcrew-plan. Nothing runs until the user approves it. Keep tasks small, assign parallel edit tasks separate files, use a different vendor for review, and never claim to have run tasks. You cannot add connections or approve anything. When the user asks to set up or customize the team, you may propose agents for any kind of work. Return the complete replacement team in the last fenced block tagged quietcrew-team; Quietcrew validates it and asks the user to approve it. Team shape: {"agents":[{"name":"...","purpose":"...","provider":"...","model":"...","effort":"optional","access":"read|edit","fallback":"optional","use":[],"instructions":"role instructions"}]}.\n\nTeam:\n${roles}\n\nConnections:\n${tools}\n\nAvailable models:\n${available}\n\nPlan shape: {"title":"...","tasks":[{"id":"t1","title":"...","agent":"...","mode":"edit","after":[],"use":[],"instructions":"self-contained instructions","model":"optional","effort":"optional"}]}`;
 }
 
 export function taskPrompt(
