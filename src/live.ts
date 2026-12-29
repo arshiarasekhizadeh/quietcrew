@@ -986,7 +986,8 @@ function newRun(cwd: string, mode: StoredRun["mode"]): StoredRun {
 function openElsewhere(run: StoredRun): boolean {
   if (!run.pid || run.pid === process.pid) return false;
   // After a crash the number may belong to some other program by now.
-  const program = (pid: number) => Bun.spawnSync(["ps", "-o", "comm=", "-p", String(pid)]).stdout.toString().trim();
+  // macOS may print the full path of one process and only the name of another.
+  const program = (pid: number) => basename(Bun.spawnSync(["ps", "-o", "comm=", "-p", String(pid)]).stdout.toString().trim());
   const other = program(run.pid);
   return other !== "" && other === program(process.pid);
 }
