@@ -1,24 +1,24 @@
 #!/usr/bin/env bun
 import { createCliRenderer } from "@opentui/core";
 import { createRoot } from "@opentui/react";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
-import { basename, join } from "node:path";
-import { tmpdir } from "node:os";
-import { DemoBackend } from "./demo.ts";
+import { basename } from "node:path";
+import { startDemo } from "./demo.ts";
 import { App } from "./ui/App.tsx";
 import { FirstRunScreen } from "./ui/FirstRunScreen.tsx";
 import { getTheme } from "./ui/theme.ts";
+import type { Backend } from "./ui/types.ts";
 import { ConfigLoader } from "./config.ts";
 import { doctorReport, firstRunSetup } from "./providers.ts";
 import { LiveBackend } from "./live.ts";
 
-const version = "0.1.3";
+const version = "0.2.0";
 const help = `quietcrew ${version}
 
 One calm terminal where all your AI agents work as a team.
 
 Usage:
-  quietcrew --demo     Open the account-free design demo
+  quietcrew            Open your crew in this folder
+  quietcrew --demo     Try it with pretend agents, no accounts needed
   quietcrew doctor     Check provider setup
   quietcrew --help     Show this help
   quietcrew --version  Show the version
@@ -40,103 +40,69 @@ async function main(): Promise<void> {
     console.log((await doctorReport()).join("\n"));
     return;
   }
-  if (!args.has("--demo")) {
-    const loader = new ConfigLoader();
-    const config = await loader.load();
-    if (loader.error) {
-      console.error(loader.error);
-      process.exitCode = 1;
-      return;
-    }
-    if (!config) {
-      let renderer: Awaited<ReturnType<typeof createCliRenderer>> | undefined;
-      const result = await firstRunSetup({
-        confirm: async (team) => {
-          return new Promise<boolean>((resolve) => {
-            void (async () => {
-              renderer = await createCliRenderer({ exitOnCtrlC: false, targetFps: 30 });
-              createRoot(renderer).render(
-                <FirstRunScreen
-                  team={team}
-                  onConfirm={() => resolve(true)}
-                  onCancel={() => resolve(false)}
-                />,
-              );
-            })();
-          });
-        },
-      });
-      renderer?.destroy();
-      console.log(result.saved ? "Quietcrew setup saved. Run quietcrew again to open your crew." : "Setup cancelled; no files were saved.");
-      return;
-    }
-    const backend = await LiveBackend.start(process.cwd());
-    const theme = getTheme(config.theme);
-    const renderer = await createCliRenderer({
-      exitOnCtrlC: false,
-      targetFps: 30,
-      backgroundColor: theme.background,
-    });
-    let closing = false;
-    const close = () => {
-      if (closing) return;
-      closing = true;
-      renderer.destroy();
-      void backend.dispose();
-    };
-    process.once("SIGTERM", close);
-    process.once("SIGHUP", close);
-    process.once("uncaughtException", (error) => {
-      close();
-      console.error(error instanceof Error ? error.message : String(error));
-    });
-    createRoot(renderer).render(
-      <App
-        backend={backend}
-        projectName={basename(process.cwd())}
-        cwd={process.cwd()}
-        branch="live"
-        initialTheme={config.theme}
-        onExit={close}
-      />,
-    );
+  const demo = args.has("--demo") ? await startDemo() : undefined;
+  if (demo) return open(demo.backend, "my-game", "quiet", demo.close);
+
+  const loader = new ConfigLoader();
+  let config = await loader.load();
+  if (loader.error) {
+    console.error(loader.error);
+    process.exitCode = 1;
     return;
   }
+  let screen: Screen | undefined;
+  if (!config) {
+    const result = await firstRunSetup({
+      confirm: async (team) => {
+        screen = await createScreen(getTheme("quiet").background);
+        return new Promise<boolean>((resolve) => {
+          screen!.root.render(<FirstRunScreen team={team} onConfirm={() => resolve(true)} onCancel={() => resolve(false)} />);
+        });
+      },
+    });
+    if (!result.saved || !result.team.length) {
+      screen?.renderer.destroy();
+      console.log(result.saved ? "Setup saved without agents. Install a provider CLI, or try quietcrew --demo." : "Setup cancelled; no files were saved.");
+      return;
+    }
+    config = result.config;
+  }
+  try {
+    const backend = await LiveBackend.start(process.cwd());
+    await open(backend, basename(process.cwd()), config.theme, () => backend.dispose(), screen);
+  } catch (error) {
+    screen?.renderer.destroy();
+    throw error;
+  }
+}
 
-  const temporaryParent = join(tmpdir(), "opencode");
-  await mkdir(temporaryParent, { recursive: true, mode: 0o700 });
-  const temporary = await mkdtemp(join(temporaryParent, "quietcrew-demo-"));
-  const backend = await DemoBackend.start(
-    process.cwd(),
-    join(temporary, "fake-agent-stderr.log"),
-  );
-  const theme = getTheme("quiet");
-  const renderer = await createCliRenderer({
-    exitOnCtrlC: false,
-    targetFps: 30,
-    backgroundColor: theme.background,
-  });
+type Screen = { renderer: Awaited<ReturnType<typeof createCliRenderer>>; root: ReturnType<typeof createRoot> };
+
+async function createScreen(backgroundColor?: string): Promise<Screen> {
+  const renderer = await createCliRenderer({ exitOnCtrlC: false, targetFps: 60, backgroundColor });
+  return { renderer, root: createRoot(renderer) };
+}
+
+async function open(backend: Backend, projectName: string, theme: string, dispose: () => Promise<void>, existing?: Screen): Promise<void> {
+  const { renderer, root } = existing ?? await createScreen(getTheme(theme).background);
   let closing = false;
   const close = () => {
     if (closing) return;
     closing = true;
     renderer.destroy();
-    void backend.dispose().finally(() => rm(temporary, { recursive: true, force: true }));
+    void dispose().catch((error: unknown) => {
+      console.error(error instanceof Error ? error.message : String(error));
+      process.exitCode = 1;
+    });
   };
   process.once("SIGTERM", close);
   process.once("SIGHUP", close);
   process.once("uncaughtException", (error) => {
     close();
     console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
   });
-  createRoot(renderer).render(
-    <App
-      backend={backend}
-      projectName={basename(process.cwd())}
-      branch="demo"
-      onExit={close}
-    />,
-  );
+  root.render(<App backend={backend} projectName={projectName} initialTheme={theme} onExit={close} />);
 }
 
 await main();

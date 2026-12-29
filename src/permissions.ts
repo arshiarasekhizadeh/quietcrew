@@ -5,6 +5,7 @@ import type {
   ToolKind,
 } from "@agentclientprotocol/sdk";
 import { existsSync, realpathSync } from "node:fs";
+import { commandText, isSafeCommand } from "./commands.ts";
 import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 
 export type PermissionChoice = "allow" | "ask" | "deny";
@@ -15,6 +16,8 @@ export type PermissionContext = {
   cwd?: string;
   allowedRunActions?: ReadonlySet<string>;
   trustedMcpServers?: ReadonlySet<string>;
+  /** Commands that run without asking: only ones that look, or also the project's own tests and builds. */
+  commands?: "read" | "project";
 };
 
 const pathKinds = new Set(["read", "search", "edit", "move"]);
@@ -29,7 +32,9 @@ export function canonicalJson(value: unknown): string {
 }
 
 export function runActionKey(agent: string, kind: ToolKind | string, rawInput: unknown): string {
-  return `${agent}\0${kind}\0${canonicalJson(rawInput)}`;
+  // Agents describe the same command differently every time, so compare the command itself.
+  const command = kind === "execute" ? commandText(rawInput) : undefined;
+  return `${agent}\0${kind}\0${command ?? canonicalJson(rawInput)}`;
 }
 
 export function decidePermission(
@@ -47,6 +52,9 @@ export function decidePermission(
     runActionKey(context.agent, kind, call.rawInput),
   );
   const trusted = trustedMcp(call, context.trustedMcpServers ?? new Set());
+  if (kind === "execute" && context.commands && isSafeCommand(call.rawInput, context.commands, context.workspace, (path) => safeWorkspacePath(path, context))) {
+    return "allow";
+  }
 
   if (!kind || askKinds.has(kind) || !["read", "search", "edit", "move", "think", "delete"].includes(kind)) {
     return runAllowed || trusted ? "allow" : "ask";

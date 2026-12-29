@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { RunStore } from "../../src/store.ts";
 
-test("run history survives restart and only unfinished runs reopen", async () => {
+test("run history survives restart and deleted runs do not come back", async () => {
   const root = await mkdtemp(join(tmpdir(), "quietcrew-store-"));
   try {
     const store = new RunStore(root);
@@ -12,21 +12,26 @@ test("run history survives restart and only unfinished runs reopen", async () =>
       id: "run1",
       cwd: "/tmp/project",
       mode: "worktree",
-      originalBranch: "main",
       originalCommit: "abc",
       mainBranch: "quietcrew/run1/main",
       mainPath: "/tmp/worktrees/run1/main",
       tasks: [{ id: "t1", branch: "quietcrew/run1/t1", path: "/tmp/worktrees/run1/t1", state: "done" }],
     });
     await store.event(run.id, { type: "finished", task: "t1" });
-    expect((await store.unfinished()).map((item) => item.id)).toEqual(["run1"]);
+    expect((await store.all()).map((item) => item.id)).toEqual(["run1"]);
     expect(JSON.parse(await readFile(join(root, "runs/run1/events.jsonl"), "utf8").then((text) => `[${text.trim().replaceAll("\n", ",")}]`))).toHaveLength(1);
 
-    await store.save({ ...run, status: "discarded" });
-    expect(await store.unfinished()).toEqual([]);
-    await store.transcript(run.id, Array.from({ length: 2_100 }, (_, id) => ({ id })));
-    const transcript = JSON.parse(await readFile(join(root, "runs/run1/transcript.json"), "utf8")) as unknown[];
-    expect(transcript).toHaveLength(2_000);
+    const threads = { lead: [{ id: 1, kind: "you" as const, text: "hello" }] };
+    await store.saveTranscript(run.id, threads);
+    expect(await store.transcript(run.id)).toEqual(threads);
+    expect((await stat(join(root, "runs/run1/transcript.json"))).mode & 0o777).toBe(0o600);
+    await store.save({ ...run, id: "run2", updatedAt: "2099-01-01" });
+    expect((await store.all()).map((item) => item.id)).toEqual(["run2", "run1"]);
+
+    await store.discard({ ...run, title: "hello" });
+    expect((await store.all()).map((item) => item.id)).toEqual(["run2"]);
+    expect(store.transcript(run.id)).rejects.toThrow();
+    expect(await readFile(join(root, "runs/run1/run.json"), "utf8")).not.toContain("hello");
     expect((await stat(join(root, "runs/run1/run.json"))).mode & 0o777).toBe(0o600);
   } finally {
     await rm(root, { recursive: true, force: true });

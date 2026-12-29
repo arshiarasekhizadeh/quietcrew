@@ -1,933 +1,354 @@
-import { useEffect, useRef, useState } from "react";
-import { useKeyboard, useTerminalDimensions } from "@opentui/react";
-import { demoTeam } from "../demo.ts";
-import { sanitizeText } from "../sanitize.ts";
-import { canUsePlanKeys, ChatScreen, shouldFocusPlan } from "./ChatScreen.tsx";
-import { keys, matchesKey } from "./keys.ts";
-import { ModelsScreen } from "./ModelsScreen.tsx";
-import { AgentScreen } from "./AgentScreen.tsx";
-import { UsageScreen } from "./UsageScreen.tsx";
-import { TeamScreen } from "./TeamScreen.tsx";
-import { ConnectionsScreen } from "./ConnectionsScreen.tsx";
-import { DiffScreen } from "./DiffScreen.tsx";
-import { RunsScreen } from "./RunsScreen.tsx";
-import { WorkflowsScreen } from "./WorkflowsScreen.tsx";
-import { DirtyWorkspaceError } from "../live.ts";
-import type { StoredRun } from "../store.ts";
-import { limitRecoveryAction } from "./usage.ts";
-import { builtInThemes, customThemePath, getTheme, loadCustomTheme, ThemeContext } from "./theme.ts";
 import { watch as watchFile } from "node:fs";
-import type { AppProps, AgentRole, ChatItem, ModelCatalog, Plan, AgentStatus, UsageLimit, ConnectionInfo, PermissionPresentation } from "./types.ts";
-import type { ScheduledTask } from "../scheduler.ts";
-import { parseCoordinatorTeam, type PlanContext } from "../plan.ts";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import type { ScrollBoxRenderable } from "@opentui/core";
+import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/react";
+import { sanitizeText } from "../sanitize.ts";
+import type { StoredRun } from "../store.ts";
+import { Board, BoardStrip } from "./Board.tsx";
+import { Composer } from "./Composer.tsx";
+import { Conversation } from "./Conversation.tsx";
+import { keys, matchesKey, verticalStep } from "./keys.ts";
+import { QuestionCard } from "./QuestionCard.tsx";
+import { Review } from "./Review.tsx";
+import { Settings, settingsTabs, type Action, type SettingsTab } from "./Settings.tsx";
+import { agentColor, builtInThemes, customThemePath, getTheme, loadCustomTheme, ThemeContext, type Theme } from "./theme.ts";
+import type { AgentRole, AppProps, Question, UsageLimit } from "./types.ts";
+import { compactUsage } from "./usage.ts";
+import { taskLook, useSyntaxStyle } from "./widgets.tsx";
 
-type Screen = "chat" | "models" | "agent" | "usage" | "team" | "connections" | "diff" | "runs" | "workflows" | "menu";
+type Popup = { kind: "settings"; tab: SettingsTab } | { kind: "review"; id: string };
 
-export function lastPlan(reply: string, context?: PlanContext): { plan?: Plan; team?: AgentRole[]; summary: string; error?: string } {
-  const planBlock = [...reply.matchAll(/```quietcrew-plan\s*\n([\s\S]*?)```/g)].at(-1);
-  const teamBlock = context ? [...reply.matchAll(/```quietcrew-team\s*\n([\s\S]*?)```/g)].at(-1) : undefined;
-  const useTeam = teamBlock && (!planBlock || (teamBlock.index ?? 0) > (planBlock.index ?? 0));
-  const last = useTeam ? teamBlock : planBlock;
-  if (!last || last.index === undefined) return { summary: reply.trim() };
-  const summary = reply.slice(0, last.index).trim();
-  if (useTeam && context) {
-    const parsed = parseCoordinatorTeam(reply, context);
-    if (parsed.kind === "invalid") return { summary, error: parsed.errors.join("\n") };
-    if (parsed.kind === "valid") {
-      return {
-        summary,
-        team: parsed.agents.map((agent) => ({
-          ...agent,
-          instructions: agent.instructions ?? agent.purpose,
-          status: "idle",
-        })),
-      };
-    }
-  }
-  try {
-    const value = JSON.parse(last[1] ?? "") as Partial<Plan>;
-    if (!value.title || !Array.isArray(value.tasks) || value.tasks.length === 0) {
-      return { summary, error: "The plan has no title or tasks" };
-    }
-    return { plan: value as Plan, summary };
-  } catch {
-    return { summary, error: "The plan is not valid JSON" };
-  }
+const noticeMs = 6_000;
+const usageRefreshMs = 5 * 60_000;
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
-const menuItems = [
-  { id: "chat", label: "Back to chat" },
-  { id: "models", label: "Choose models" },
-  { id: "agent", label: "Inspect agents and transcripts" },
-  { id: "auto", label: "Toggle automatic approvals" },
-  { id: "usage", label: "View usage limits" },
-  { id: "team", label: "Edit team" },
-  { id: "connections", label: "Assign connections" },
-  { id: "diff", label: "Review current diff" },
-  { id: "runs", label: "Unfinished runs" },
-  { id: "workflows", label: "Saved workflows" },
-  { id: "sidebar", label: "Toggle team sidebar" },
-  { id: "theme", label: "Preview next theme" },
-  { id: "stop", label: "Stop coordinator" },
-  { id: "quit", label: "Quit Quietcrew" },
-] as const;
-
-export function App({
-  backend,
-  projectName = "my-game",
-  cwd = projectName,
-  branch = "main",
-  initialTheme = "quiet",
-  onExit,
-}: AppProps) {
-  const dimensions = useTerminalDimensions();
-  const [screen, setScreenState] = useState<Screen>("chat");
-  const screenRef = useRef<Screen>("chat");
-  const screenHistory = useRef<Screen[]>([]);
+export function App({ backend, projectName = "project", initialTheme = "quiet", onExit }: AppProps) {
+  useSyncExternalStore(backend.state.subscribe, () => backend.state.version);
+  const renderer = useRenderer();
+  const { width, height } = useTerminalDimensions();
   const [themeName, setThemeName] = useState(initialTheme);
-  const [customTheme, setCustomTheme] = useState<ReturnType<typeof getTheme>>();
-  const [team, setTeam] = useState(() => backend.team?.() ?? demoTeam.map((agent) => ({ ...agent })));
-  const [catalog, setCatalog] = useState<ModelCatalog>({});
-  const [usage, setUsage] = useState<UsageLimit[]>([]);
-  const [agentTranscripts, setAgentTranscripts] = useState<Record<string, string>>({});
-  const [pendingAgent, setPendingAgent] = useState(false);
-  const [scheduledTasks, setScheduledTasks] = useState<ScheduledTask[]>([]);
-  const autoRecoveryAttempts = useRef(new Map<string, number>());
-  const [connections, setConnections] = useState<ConnectionInfo[]>([]);
-  const [connectionAgent, setConnectionAgent] = useState(0);
-  const [permission, setPermission] = useState<PermissionPresentation>();
-  const [permissionFocused, setPermissionFocused] = useState(false);
-  const [permissionCreatedAt, setPermissionCreatedAt] = useState(0);
-  const [diff, setDiff] = useState("");
-  const [runs, setRuns] = useState<StoredRun[]>([]);
-  const [workflows, setWorkflows] = useState<string[]>([]);
-  const [continueDirty, setContinueDirty] = useState(false);
-  const [messages, setMessages] = useState<ChatItem[]>([
-    { id: 0, author: "lead", text: "What should we make together? Type add for a small demo plan." },
-  ]);
-  const [input, setInput] = useState("");
-  const inputRef = useRef("");
-  const [pending, setPending] = useState(false);
-  const pendingRef = useRef(false);
-  const promptQueue = useRef<string[]>([]);
-  const [queuedPrompts, setQueuedPrompts] = useState(0);
-  const [autoMode, setAutoMode] = useState(() => backend.autoMode?.() ?? false);
-  const [plan, setPlan] = useState<Plan>();
-  const [planFocused, setPlanFocused] = useState(false);
-  const [planCreatedAt, setPlanCreatedAt] = useState(0);
-  const [planTools, setPlanTools] = useState(false);
-  const [planTask, setPlanTask] = useState(0);
-  const [editingPlanTask, setEditingPlanTask] = useState(false);
-  const [modelInitialRow, setModelInitialRow] = useState(0);
+  const [theme, setTheme] = useState<Theme>(() => getTheme(initialTheme));
+  const syntax = useSyntaxStyle(theme);
+  const [target, setTarget] = useState("lead");
+  const [focus, setFocus] = useState<"composer" | "board">("composer");
+  const [selected, setSelected] = useState(0);
+  const [boardHidden, setBoardHidden] = useState(false);
+  const [details, setDetails] = useState(false);
+  const [popup, setPopup] = useState<Popup>();
+  const [questions, setQuestions] = useState<Question[]>([]);
   const [notice, setNotice] = useState<string>();
-  const [sidebarVisible, setSidebarVisible] = useState(true);
-  const [menuRow, setMenuRow] = useState(0);
-  const [now, setNow] = useState(Date.now());
-  const messageId = useRef(1);
-  const runId = useRef(0);
-  const quitStarted = useRef(0);
-  const permissionRef = useRef<PermissionPresentation | undefined>(undefined);
-  const permissionQueue = useRef<PermissionPresentation[]>([]);
-  const teamProposalReturn = useRef(false);
-  const notifiedTasks = useRef(new Set<string>());
-  const streamText = useRef("");
-  const streamTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const theme = customTheme ?? getTheme(themeName);
+  const [branch, setBranch] = useState("");
+  const [usage, setUsage] = useState<UsageLimit[]>();
+  const [earlier, setEarlier] = useState<StoredRun[]>([]);
+  const [workflows, setWorkflows] = useState<string[]>([]);
+  // Each conversation keeps its own draft, so text meant for one agent never reaches another.
+  const drafts = useRef(new Map<string, string>());
+  const [hasDraft, setHasDraft] = useState(false);
+  const [composerKey, setComposerKey] = useState(0);
+  const lastTyped = useRef(0);
+  const quitting = useRef(0);
+  const conversation = useRef<ScrollBoxRenderable>(null);
 
-  function setScreen(next: Screen | ((current: Screen) => Screen)): void {
-    const current = screenRef.current;
-    const resolved = typeof next === "function" ? next(current) : next;
-    if (resolved === current) return;
-    screenHistory.current.push(current);
-    screenRef.current = resolved;
-    setScreenState(resolved);
-  }
-
-  function replaceScreen(next: Screen): void {
-    screenRef.current = next;
-    setScreenState(next);
-  }
-
-  function goBack(): void {
-    const next = screenHistory.current.pop() ?? "chat";
-    screenRef.current = next;
-    setScreenState(next);
-  }
+  const team = backend.team();
+  const tasks = backend.tasks();
+  const lead = backend.leadName();
+  const task = tasks.find((item) => item.id === target);
+  const thread = task ? task.id : "lead";
+  const name = task?.agent ?? lead;
+  const working = task ? task.state === "running" : backend.leadBusy();
+  const color = agentColor(theme, team.findIndex((agent) => agent.name === name));
+  // Questions from work that has stopped no longer need an answer.
+  const waiting = questions.filter((item) => !item.thread || (item.thread === "lead" ? backend.leadBusy() : tasks.some((candidate) => candidate.id === item.thread && candidate.state === "running")));
+  const question = waiting[0];
+  const running = tasks.filter((item) => item.state === "running").length;
+  const wide = width >= 100;
+  const showBoard = wide ? !boardHidden || focus === "board" : focus === "board";
 
   useEffect(() => {
-    if (builtInThemes.includes(themeName as (typeof builtInThemes)[number])) {
-      setCustomTheme(undefined);
+    backend.onQuestion((item) => setQuestions((current) => [...current, item]));
+    backend.branch().then(setBranch, () => setBranch(""));
+    backend.runs().then(setEarlier, (error: unknown) => setNotice(errorText(error)));
+    // A failed refresh keeps the last known limits.
+    const refresh = () => void backend.usage().then(setUsage, () => setUsage((current) => current ?? []));
+    refresh();
+    const timer = setInterval(refresh, usageRefreshMs);
+    return () => clearInterval(timer);
+  }, [backend]);
+
+  useEffect(() => {
+    if ((builtInThemes as readonly string[]).includes(themeName)) {
+      setTheme(getTheme(themeName));
       return;
     }
-    const reload = () => loadCustomTheme(themeName).then(setCustomTheme).catch((error: unknown) => {
-      setNotice(error instanceof Error ? error.message : String(error));
-    });
-    void reload();
-    const watcher = watchFile(customThemePath(themeName), { persistent: false }, () => void reload());
-    return () => watcher.close();
+    // A custom theme redraws as soon as its file is saved.
+    const load = () => void loadCustomTheme(themeName).then(setTheme, (error: unknown) => setNotice(`Theme ${themeName}: ${errorText(error)}`));
+    load();
+    try {
+      const watcher = watchFile(customThemePath(themeName), { persistent: false }, load);
+      return () => watcher.close();
+    } catch {
+      // The missing file is already reported by load().
+    }
   }, [themeName]);
 
   useEffect(() => {
-    void backend.models().then(setCatalog).catch((error: unknown) => {
-      setNotice(error instanceof Error ? error.message : String(error));
-    });
-  }, [backend]);
-
-  const teamSignature = JSON.stringify(team.map((agent) => [agent.name, agent.provider, agent.model, agent.effort, agent.access, agent.fallback, agent.use, agent.instructions]));
-  const mountedTeam = useRef(false);
-  useEffect(() => {
-    if (!mountedTeam.current) {
-      mountedTeam.current = true;
-      return;
-    }
-    if (backend.updateTeam) void backend.updateTeam(team).catch((error: unknown) => setNotice(error instanceof Error ? error.message : String(error)));
-  }, [backend, teamSignature]);
-
-  const mountedTheme = useRef(false);
-  useEffect(() => {
-    if (!mountedTheme.current) {
-      mountedTheme.current = true;
-      return;
-    }
-    if (backend.setTheme) void backend.setTheme(themeName).catch(() => undefined);
-  }, [backend, themeName]);
+    renderer.setBackgroundColor(theme.background ?? "transparent");
+  }, [theme, renderer]);
 
   useEffect(() => {
-    backend.setPermissionHandler?.(presentPermission);
-    backend.setEventHandler?.((text) => addMessage("quietcrew", text));
-    for (const agent of backend.projectApprovals?.() ?? []) {
-      presentPermission({
-        id: `project-${agent.hash}`,
-        title: `Trust project agent ${agent.name}?`,
-        command: agent.instructions,
-        canRun: false,
-        respond: (choice) => {
-          if (choice !== "deny" && backend.approveProject) {
-            void backend.approveProject(agent).then(() => setTeam(backend.team?.() ?? team));
-          }
-        },
-      });
-    }
-    if (backend.runs) void backend.runs().then((unfinished) => {
-      setRuns(unfinished);
-      if (unfinished.length) setNotice(`${unfinished.length} unfinished run(s) · ctrl+k runs to review or discard`);
-    });
-    if (backend.workflows) void backend.workflows().then(setWorkflows);
-  }, [backend]);
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(undefined), noticeMs);
+    return () => clearTimeout(timer);
+  }, [notice]);
 
   useEffect(() => {
-    if (backend.connections) void backend.connections().then(setConnections);
-  }, [backend]);
+    if (popup?.kind === "settings") backend.workflows().then(setWorkflows, () => setWorkflows([]));
+  }, [popup?.kind]);
 
-  useEffect(() => {
-    const refresh = () => {
-      if (!backend.usage) return;
-      void backend.usage().then(setUsage).catch((error: unknown) => {
-        setNotice(error instanceof Error ? error.message : String(error));
-      });
-    };
-    refresh();
-    const interval = setInterval(refresh, 300_000);
-    return () => clearInterval(interval);
-  }, [backend]);
-
-  useEffect(() => {
-    if (screen !== "agent" || !backend.agentTranscript) return;
-    const refresh = () => {
-      const next = Object.fromEntries(team.map((agent) => [agent.name, backend.agentTranscript?.(agent.name) ?? ""]));
-      setAgentTranscripts((current) => JSON.stringify(current) === JSON.stringify(next) ? current : next);
-    };
-    refresh();
-    const interval = setInterval(refresh, 250);
-    return () => clearInterval(interval);
-  }, [backend, screen, teamSignature]);
-
-  useEffect(() => () => {
-    if (streamTimer.current) clearTimeout(streamTimer.current);
-  }, []);
-
-  function presentPermission(request: PermissionPresentation): void {
-    if (permissionRef.current) {
-      permissionQueue.current.push(request);
-      return;
-    }
-    permissionRef.current = request;
-    const createdAt = Date.now();
-    setPermission(request);
-    setPermissionCreatedAt(createdAt);
-    setNow(createdAt);
-    setPermissionFocused(shouldFocusPlan(inputRef.current));
-    setNotice(shouldFocusPlan(inputRef.current) ? undefined : "tab to answer");
-    replaceScreen("chat");
-    setTimeout(() => setNow(Date.now()), 410);
-  }
-
-  function answerPermission(choice: "allow" | "run" | "deny"): void {
-    const current = permissionRef.current;
-    if (!current) return;
-    current.respond(choice);
-    permissionRef.current = undefined;
-    setPermission(undefined);
-    setPermissionFocused(false);
-    const next = permissionQueue.current.shift();
-    if (next) presentPermission(next);
-  }
-
-  function addMessage(author: ChatItem["author"], text: string): void {
-    if (!text) return;
-    const id = messageId.current++;
-    setMessages((current) => [...current.slice(-30), { id, author, text }]);
-  }
-
-  function updateInput(value: string): void {
-    inputRef.current = value;
-    setInput(value);
-  }
-
-  function flushStream(): void {
-    if (streamTimer.current) {
-      clearTimeout(streamTimer.current);
-      streamTimer.current = undefined;
-    }
-    if (!streamText.current) return;
-    const chunk = streamText.current;
-    streamText.current = "";
-    setMessages((current) => {
-      const last = current.at(-1);
-      if (last?.author === "lead") {
-        return [...current.slice(0, -1), { ...last, text: `${last.text}${chunk}` }];
-      }
-      const id = messageId.current++;
-      return [...current, { id, author: "lead", text: chunk }];
-    });
-  }
-
-  function queueStream(chunk: string): void {
-    streamText.current += chunk;
-    if (!streamTimer.current) {
-      streamTimer.current = setTimeout(flushStream, 34);
-    }
-  }
-
-  function submit(value: string): void {
-    const message = value.trim();
-    if (!message) return;
-    updateInput("");
-    addMessage("you", message);
-    if (pendingRef.current) {
-      promptQueue.current.push(message);
-      setQueuedPrompts(promptQueue.current.length);
-      setNotice(`Prompt queued · ${promptQueue.current.length} waiting`);
-      return;
-    }
-    void sendNow(message);
-  }
-
-  function startNextPrompt(): void {
-    const next = promptQueue.current.shift();
-    setQueuedPrompts(promptQueue.current.length);
-    if (next) void sendNow(next);
-  }
-
-  async function sendNow(message: string): Promise<void> {
-    setNotice(undefined);
-    setPlan(undefined);
-    setPlanTools(false);
-    setPending(true);
-    pendingRef.current = true;
-    setTeam((current) => current.map((agent) => agent.name === "lead" ? { ...agent, status: "running", activity: "thinking" } : agent));
-    const thisRun = ++runId.current;
-    const streamBase = messageId.current;
-    let automaticPlan: Plan | undefined;
+  function attempt(work: () => unknown): void {
     try {
-      const reply = await backend.send(message, queueStream);
-      if (thisRun !== runId.current) return;
-      flushStream();
-      setMessages((current) => current.filter((item) => item.id < streamBase));
-      const context: PlanContext = {
-        agents: team.map((agent) => ({ name: agent.name, provider: agent.provider, access: agent.access })),
-        connections: connections.map((connection) => connection.name),
-        models: Object.fromEntries(Object.entries(catalog).map(([provider, models]) => [provider, models.map((model) => model.id)])),
-        efforts: Object.fromEntries(Object.entries(catalog).map(([provider, models]) => [provider, models[0]?.efforts ?? []])),
-      };
-      const parsed = lastPlan(reply, context);
-      const returnToTeamAfterProposal = teamProposalReturn.current;
-      teamProposalReturn.current = false;
-      if (parsed.summary) addMessage("lead", parsed.summary);
-      if (parsed.plan) {
-        if (autoMode) {
-          automaticPlan = parsed.plan;
-        } else {
-          const createdAt = Date.now();
-          setPlan(parsed.plan);
-          setPlanTask(0);
-          setEditingPlanTask(false);
-          setPlanCreatedAt(createdAt);
-          setNow(createdAt);
-          setPlanFocused(shouldFocusPlan(inputRef.current));
-          setNotice(shouldFocusPlan(inputRef.current) ? undefined : "tab to answer");
-          setTimeout(() => setNow(Date.now()), 410);
-        }
-      }
-      if (parsed.team) {
-        const proposed = parsed.team;
-        const apply = () => {
-          setTeam(proposed);
-          addMessage("quietcrew", `Team updated · ${proposed.length} agents`);
-          if (returnToTeamAfterProposal) setScreen("team");
-        };
-        if (autoMode) {
-          apply();
-        } else {
-          presentPermission({
-            id: "lead-team-proposal",
-            title: "Apply the lead's team proposal?",
-            command: `${proposed.map((agent) => `${agent.name} · ${agent.provider}/${agent.model ?? "default"} · ${agent.access}\n${agent.purpose}`).join("\n\n")}\n\nenter apply   d keep current team`,
-            canRun: false,
-            respond: (choice) => {
-              if (choice !== "deny") apply();
-            },
-          });
-        }
-      }
-      if (parsed.error) {
-        setNotice(parsed.error);
-        addMessage("lead", reply);
-      }
+      void Promise.resolve(work()).catch((error: unknown) => setNotice(errorText(error)));
     } catch (error) {
-      if (thisRun === runId.current) {
-        setNotice(error instanceof Error ? error.message : String(error));
-      }
-    } finally {
-      if (thisRun === runId.current) {
-        setPending(false);
-        pendingRef.current = false;
-        setTeam((current) => current.map((agent) => agent.name === "lead" ? { ...agent, status: "idle", activity: undefined } : agent));
-        if (automaticPlan) void approvePlan(automaticPlan);
-        else startNextPrompt();
-      }
+      setNotice(errorText(error));
     }
   }
 
-  async function stop(): Promise<void> {
-    if (!pendingRef.current) {
-      setNotice("The coordinator is idle");
-      return;
-    }
-    ++runId.current;
-    promptQueue.current = [];
-    setQueuedPrompts(0);
-    setPending(false);
-    pendingRef.current = false;
-    setTeam((current) => current.map((agent) => agent.name === "lead" ? { ...agent, status: "stopped", activity: "cancelled" } : agent));
-    setNotice("Coordinator stopped");
-    await backend.cancel();
+  function show(id: string): void {
+    setTarget(id);
+    setSelected(id === "lead" ? 0 : tasks.findIndex((item) => item.id === id) + 1);
+    setFocus("composer");
+    setHasDraft(Boolean(drafts.current.get(id)));
   }
 
-  async function sendAgentMessage(agent: string, message: string): Promise<void> {
-    if (!backend.sendToAgent) throw new Error("Direct agent chat is not available");
-    setPendingAgent(true);
+  function setDraft(id: string, text: string): void {
+    drafts.current.set(id, text);
+    setComposerKey((value) => value + 1);
+    setHasDraft(Boolean(text));
+  }
+
+  function submit(text: string): void {
+    if (!text.trim()) return;
     try {
-      await backend.sendToAgent(agent, message, () => undefined);
-      setAgentTranscripts((current) => ({
-        ...current,
-        [agent]: backend.agentTranscript?.(agent) ?? current[agent] ?? "",
-      }));
-    } finally {
-      setPendingAgent(false);
-    }
-  }
-
-  function recoverAutomatically(task: ScheduledTask): void {
-    const attempts = (autoRecoveryAttempts.current.get(task.id) ?? 0) + 1;
-    autoRecoveryAttempts.current.set(task.id, attempts);
-    if (attempts > 2) {
-      setNotice(`${task.agent} needs attention · auto recovery stopped after 2 attempts; skipping`);
-      void backend.skip?.(task.id);
-      return;
-    }
-    setNotice(`Auto recovery ${attempts}/2 · asking lead about ${task.agent}`);
-    if (!backend.recover) {
-      void backend.skip?.(task.id);
-      return;
-    }
-    void backend.recover(task.id).catch((error: unknown) => {
-      setNotice(`${error instanceof Error ? error.message : String(error)} · skipping ${task.agent}`);
-      void backend.skip?.(task.id);
-    });
-  }
-
-  function updateScheduledTasks(tasks: ScheduledTask[]): void {
-    setScheduledTasks(tasks);
-    for (const task of tasks) {
-      const key = `${task.id}:${task.attempt}:${task.state}`;
-      if (autoMode && (task.state === "needs-you" || ["failed", "conflict"].includes(task.state))) {
-        if (!notifiedTasks.current.has(key)) {
-          notifiedTasks.current.add(key);
-          recoverAutomatically(task);
-        }
-        continue;
-      }
-      if (task.state === "needs-you" && task.reason === "limit" && !notifiedTasks.current.has(key)) {
-        notifiedTasks.current.add(key);
-        const hasFallback = backend.canFallback?.(task.id) === true;
-        presentPermission({
-          id: `limit-${key}`,
-          title: `${task.agent} reached its usage limit`,
-          command: hasFallback ? "enter fallback agent   r retry   d skip this task" : "No fallback registered · enter retry   r skip   d stop run",
-          canRun: true,
-          respond: (choice) => {
-            const recovery = limitRecoveryAction(hasFallback, choice);
-            const action = recovery === "fallback" ? backend.fallback?.(task.id)
-              : recovery === "retry" ? backend.retry?.(task.id)
-                : recovery === "skip" ? backend.skip?.(task.id) : backend.cancel();
-            void action?.catch((error: unknown) => {
-              notifiedTasks.current.delete(key);
-              setNotice(error instanceof Error ? error.message : String(error));
-            });
-          },
-        });
-      }
-      if (["failed", "conflict"].includes(task.state) && !notifiedTasks.current.has(key)) {
-        notifiedTasks.current.add(key);
-        presentPermission({
-          id: `recovery-${key}`,
-          title: `${task.title} ${task.state}`,
-          command: `${task.error ?? "Task failed"}\n\nenter retry   r skip   d stop run · ctrl+g changes the agent before retry`,
-          canRun: true,
-          respond: (choice) => {
-            const action = choice === "allow" ? backend.retry?.(task.id) : choice === "run" ? backend.skip?.(task.id) : backend.cancel();
-            void action?.catch((error: unknown) => {
-              notifiedTasks.current.delete(key);
-              setNotice(error instanceof Error ? error.message : String(error));
-            });
-          },
-        });
-      }
-    }
-    setTeam((current) => current.map((agent) => {
-      const assigned = tasks.filter((task) => task.agent === agent.name);
-      const active = assigned.find((task) => task.state === "running" || task.state === "needs-you") ?? assigned.at(-1);
-      if (!active) return { ...agent, status: "idle", activity: undefined };
-      const states: Record<string, AgentStatus> = {
-        waiting: "waiting",
-        running: "running",
-        done: "done",
-        failed: "needs you",
-        stopped: "stopped",
-        conflict: "needs you",
-        "needs-you": "needs you",
-        blocked: "waiting",
-        skipped: "stopped",
-      };
-      return { ...agent, status: states[active.state] ?? "idle", activity: active.title };
-    }));
-  }
-
-  async function approvePlan(override?: Plan): Promise<void> {
-    const approved = override ?? plan;
-    if (!approved) return;
-    autoRecoveryAttempts.current.clear();
-    setPlan(undefined);
-    setPlanFocused(false);
-    if (!backend.run) {
-      addMessage("quietcrew", "Plan approved. This design demo does not execute tasks.");
-      startNextPrompt();
-      return;
-    }
-    addMessage("quietcrew", `Plan approved: ${approved.title}`);
-    setPending(true);
-    pendingRef.current = true;
-    try {
-      const tasks = await backend.run(approved, updateScheduledTasks, continueDirty);
-      setContinueDirty(false);
-      const done = tasks.filter((task) => task.state === "done").length;
-      const summary = await backend.summarize?.();
-      addMessage("lead", summary || `${done} of ${tasks.length} tasks finished. Review the results when ready.`);
-      if (backend.diff) {
-        setDiff(await backend.diff());
-        setScreen("diff");
-      }
-      if (backend.runs) setRuns(await backend.runs());
+      if (task) backend.message(task.id, text.trim());
+      else backend.send(text.trim());
+      setDraft(thread, "");
+      conversation.current?.scrollTo(Infinity);
     } catch (error) {
-      if (error instanceof DirtyWorkspaceError) {
-        setPlan(approved);
-        setContinueDirty(true);
-        setPlanFocused(true);
-      }
-      setNotice(error instanceof Error ? error.message : String(error));
-    } finally {
-      setPending(false);
-      pendingRef.current = false;
-      startNextPrompt();
+      setNotice(errorText(error));
     }
   }
 
-  function exit(): void {
-    void backend.dispose().finally(() => onExit?.());
+  function review(id?: string): void {
+    const chosen = tasks.find((item) => item.id === id && item.changes) ?? tasks.find((item) => item.state === "review");
+    if (chosen) setPopup({ kind: "review", id: chosen.id });
+    else setNotice("Nothing to review yet");
   }
 
-  function cycleTheme(): void {
-    const index = builtInThemes.indexOf(themeName as (typeof builtInThemes)[number]);
-    setThemeName(builtInThemes[(index + 1 + builtInThemes.length) % builtInThemes.length] ?? "quiet");
-    goBack();
+  function stop(id: string): void {
+    const chosen = tasks.find((item) => item.id === id);
+    if (chosen ? !["running", "waiting"].includes(chosen.state) : !backend.leadBusy()) setNotice(`${chosen?.agent ?? lead} is not working right now`);
+    else attempt(() => backend.stop(chosen?.id));
   }
 
-  function toggleAutoMode(): void {
-    if (autoMode) {
-      void backend.setAutoMode?.(false).then(() => {
-        setAutoMode(false);
-        setNotice("Auto mode off · plans and commands require approval");
-      });
+  function toggleAuto(): void {
+    if (backend.autoMode()) {
+      attempt(() => backend.setAutoMode(false).then(() => setNotice("Auto mode is off: agents ask before risky commands")));
       return;
     }
-    presentPermission({
-      id: "enable-auto-mode",
-      title: "Enable automatic approvals?",
-      command: "Auto mode approves every proposed plan and every command permission, including commands that can reach outside the workspace. A worktree is not a sandbox. Disable it at any time with ctrl+a.\n\nenter enable   d cancel",
-      canRun: false,
-      respond: (choice) => {
-        if (choice === "deny") return;
-        void backend.setAutoMode?.(true).then(() => {
-          setAutoMode(true);
-          setNotice("Auto mode on · plans and commands run automatically");
-        });
+    setQuestions((current) => current.some((item) => item.id === "auto") ? current : [{
+      id: "auto",
+      title: "Turn on auto mode?",
+      body: "Agents will run every command without asking, including installs, deletes and commands that reach outside this project. It stays on until you press ctrl+a again.",
+      respond: (answer) => {
+        if (answer !== "deny") attempt(() => backend.setAutoMode(true).then(() => setNotice("Auto mode is on: agents never ask")));
       },
-    });
+    }, ...current]);
   }
 
-  function runMenuItem(id: (typeof menuItems)[number]["id"]): void {
-    if (id === "chat") {
-      goBack();
+  function applyTheme(name: string): void {
+    setThemeName(name);
+    attempt(() => backend.setTheme(name));
+  }
+
+  function quit(): void {
+    if (running && Date.now() - quitting.current > noticeMs) {
+      quitting.current = Date.now();
+      setNotice(`${running} ${running === 1 ? "agent is" : "agents are"} still working. Press ctrl+c again to stop and quit. Changes are kept for next time.`);
       return;
     }
-    if (id === "models") {
-      setModelInitialRow(0);
-      replaceScreen("models");
-    }
-    if (id === "agent") replaceScreen("agent");
-    if (id === "auto") toggleAutoMode();
-    if (id === "usage") replaceScreen("usage");
-    if (id === "team") replaceScreen("team");
-    if (id === "connections") replaceScreen("connections");
-    if (id === "diff") replaceScreen("diff");
-    if (id === "runs") {
-      if (backend.runs) void backend.runs().then(setRuns);
-      replaceScreen("runs");
-    }
-    if (id === "workflows") {
-      if (backend.workflows) void backend.workflows().then(setWorkflows);
-      replaceScreen("workflows");
-    }
-    if (id === "sidebar") {
-      setSidebarVisible((visible) => !visible);
-      goBack();
-    }
-    if (id === "theme") cycleTheme();
-    if (id === "stop") {
-      goBack();
-      void stop();
-    }
-    if (id === "quit") exit();
+    onExit?.();
   }
+
+  const close = () => setPopup(undefined);
+  const settings = (tab: SettingsTab) => setPopup({ kind: "settings", tab });
+  const actions: Action[] = [
+    { label: "Review finished work", hint: keys.review, run: () => { close(); review(thread); } },
+    { label: `Auto mode: turn ${backend.autoMode() ? "off" : "on"}`, hint: keys.auto, run: () => { close(); toggleAuto(); } },
+    ...settingsTabs.filter((tab) => tab !== "Actions").map((tab) => ({ label: `Open ${tab}`, hint: { Team: keys.team, Models: keys.models, History: keys.history, Usage: keys.usage }[tab as string], run: () => settings(tab) })),
+    { label: `${boardHidden ? "Show" : "Hide"} the board`, hint: keys.board, run: () => { close(); setBoardHidden(!boardHidden); } },
+    { label: `${details ? "Hide" : "Show"} every step agents take`, hint: keys.details, run: () => { close(); setDetails(!details); } },
+    ...workflows.map((workflow) => ({ label: `Start workflow ${workflow}`, run: () => { close(); attempt(() => backend.startWorkflow(workflow)); } })),
+    ...builtInThemes.map((name) => ({ label: `Theme: ${name}`, hint: themeName === name ? "current" : undefined, run: () => applyTheme(name) })),
+    { label: "Quit", hint: keys.quit, run: () => { close(); quit(); } },
+  ];
 
   useKeyboard((event) => {
-    if (matchesKey(event, keys.quit)) {
-      event.preventDefault();
-      const timestamp = Date.now();
-      if (timestamp - quitStarted.current < 1400) {
-        exit();
-      } else {
-        quitStarted.current = timestamp;
-        setNotice(pendingRef.current ? "Agents are running. Press ctrl+c again to quit." : "Press ctrl+c again to quit.");
-      }
-      return;
-    }
-    if (matchesKey(event, keys.menu)) {
-      event.preventDefault();
-      if (screen === "menu") goBack();
-      else setScreen("menu");
-      return;
-    }
-    if (matchesKey(event, keys.auto)) {
-      event.preventDefault();
-      toggleAutoMode();
-      return;
-    }
-    if (matchesKey(event, keys.agents)) {
-      event.preventDefault();
-      setScreen("agent");
-      return;
-    }
-    if (matchesKey(event, keys.usage)) {
-      event.preventDefault();
-      setScreen("usage");
-      return;
-    }
-    if (matchesKey(event, keys.team)) {
-      event.preventDefault();
-      setScreen("team");
-      return;
-    }
-    if (screen === "usage" && matchesKey(event, keys.back)) {
-      event.preventDefault();
-      goBack();
-      return;
-    }
-    if (["models", "agent", "usage", "team", "connections", "diff", "runs", "workflows"].includes(screen)) return;
-    if (matchesKey(event, keys.models)) {
-      event.preventDefault();
-      setEditingPlanTask(false);
-      setModelInitialRow(0);
-      setScreen("models");
-      return;
-    }
-    if (matchesKey(event, keys.sidebar)) {
-      event.preventDefault();
-      setSidebarVisible((visible) => !visible);
-      return;
-    }
-    if (matchesKey(event, keys.stop)) {
-      event.preventDefault();
-      void stop();
-      return;
-    }
-    if (screen === "menu") {
-      if (matchesKey(event, keys.back)) {
-        event.preventDefault();
-        goBack();
-      } else if (matchesKey(event, keys.up) || matchesKey(event, keys.down)) {
-        event.preventDefault();
-        const direction = matchesKey(event, keys.up) ? -1 : 1;
-        setMenuRow((row) => (row + direction + menuItems.length) % menuItems.length);
-      } else if (matchesKey(event, keys.approve)) {
-        event.preventDefault();
-        const item = menuItems[menuRow];
-        if (item) runMenuItem(item.id);
-      }
-      return;
-    }
-    if (matchesKey(event, keys.back)) {
-      event.preventDefault();
-      setPlanFocused(false);
-      setPermissionFocused(false);
-      goBack();
-      return;
-    }
-    if (permission) {
-      if (matchesKey(event, keys.focus)) {
-        event.preventDefault();
-        setPermissionFocused(true);
-        setNotice(undefined);
-      } else if (canUsePlanKeys(permissionFocused, permissionCreatedAt)) {
-        if (matchesKey(event, keys.approve)) {
-          event.preventDefault();
-          answerPermission("allow");
-        } else if (event.sequence === "r" && permission.canRun) {
-          event.preventDefault();
-          answerPermission("run");
-        } else if (event.sequence === "d") {
-          event.preventDefault();
-          answerPermission("deny");
-        }
-      }
-      return;
-    }
-    if (!plan) return;
-    if (matchesKey(event, keys.focus)) {
-      event.preventDefault();
-      setPlanFocused(true);
-      setNotice(undefined);
-      return;
-    }
-    if (planFocused && (matchesKey(event, keys.up) || matchesKey(event, keys.down))) {
-      event.preventDefault();
-      const direction = matchesKey(event, keys.up) ? -1 : 1;
-      setPlanTask((current) => Math.max(0, Math.min(plan.tasks.length - 1, current + direction)));
-      return;
-    }
-    if (!canUsePlanKeys(planFocused, planCreatedAt)) return;
-    if (matchesKey(event, keys.approve)) {
-      event.preventDefault();
-      void approvePlan();
-    } else if (matchesKey(event, keys.discard)) {
-      event.preventDefault();
-      setPlan(undefined);
-      setPlanFocused(false);
-      setNotice("Plan discarded");
-    } else if (matchesKey(event, keys.edit)) {
-      event.preventDefault();
-      updateInput("Edit plan: ");
-      setPlanFocused(false);
-    } else if (event.sequence === "w") {
-      event.preventDefault();
-      if (backend.saveWorkflow) {
-        const name = plan.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-        void backend.saveWorkflow(name, plan).then(() => {
-          setNotice(`Saved workflow ${name}`);
-          if (backend.workflows) void backend.workflows().then(setWorkflows);
-        });
-      }
-    } else if (matchesKey(event, keys.tools)) {
-      event.preventDefault();
-      setPlanTools((visible) => !visible);
-    } else if (matchesKey(event, keys.model)) {
-      event.preventDefault();
-      setEditingPlanTask(true);
-      setModelInitialRow(0);
-      setScreen("models");
-    }
+    const opens = ([[keys.menu, "Actions"], [keys.models, "Models"], [keys.team, "Team"], [keys.usage, "Usage"], [keys.history, "History"]] as const).find(([key]) => matchesKey(event, key));
+    if (matchesKey(event, keys.quit)) quit();
+    else if (popup?.kind === "review") return;
+    else if (opens) {
+      if (popup?.kind === "settings" && popup.tab === opens[1]) close();
+      else settings(opens[1]);
+    } else if (popup) return;
+    else if (matchesKey(event, keys.review)) review(focus === "board" ? tasks[selected - 1]?.id : thread);
+    else if (matchesKey(event, keys.auto)) toggleAuto();
+    else if (matchesKey(event, keys.details)) setDetails(!details);
+    else if (matchesKey(event, keys.board)) {
+      setBoardHidden(!boardHidden);
+      setFocus("composer");
+    } else if (matchesKey(event, keys.stop)) stop(focus === "board" ? tasks[selected - 1]?.id ?? "lead" : thread);
+    else if (matchesKey(event, keys.focus)) setFocus(focus === "board" ? "composer" : "board");
+    else if (matchesKey(event, keys.back)) {
+      if (focus === "board") setFocus("composer");
+      else if (task) show("lead");
+      else return;
+    } else if (focus === "board") {
+      const step = verticalStep(event);
+      if (step) setSelected(Math.max(0, Math.min(tasks.length, selected + step)));
+      else if (matchesKey(event, keys.enter)) show(tasks[selected - 1]?.id ?? "lead");
+      else if (event.name === "r" && !event.ctrl) {
+        const chosen = tasks[selected - 1];
+        if (chosen) attempt(() => backend.retry(chosen.id));
+      } else return;
+    } else if (!(question && !hasDraft) && matchesKey(event, keys.scrollUp)) conversation.current?.scrollBy(-0.8, "viewport");
+    else if (!(question && !hasDraft) && matchesKey(event, keys.scrollDown)) conversation.current?.scrollBy(0.8, "viewport");
+    else return;
+    event.preventDefault();
   });
+
+  if (width < 60 || height < 16) {
+    return <box padding={1}><text fg={theme.text} wrapMode="word">Please make the window larger (at least 60 × 16).</text></box>;
+  }
+
+  const reviewed = popup?.kind === "review" ? tasks.find((item) => item.id === popup.id) : undefined;
+  const leadRole = team.find((agent) => agent.name === lead);
+  const leadUsage = usage?.find((item) => item.provider === leadRole?.provider && !item.error);
+  const entries = backend.state.thread(thread);
+  const queued = task ? 0 : backend.queued();
+  const hint = focus === "board"
+    ? "↑↓ choose   enter open   ctrl+r review   ctrl+x stop   r try again   tab back"
+    : `enter send   ${task ? "esc lead   " : ""}tab board   ${working ? "ctrl+x stop   " : ""}ctrl+r review   ctrl+k settings`;
 
   return (
     <ThemeContext.Provider value={theme}>
-      <box flexDirection="column" width="100%" height="100%" backgroundColor={theme.background}>
-        {dimensions.width < 60 || dimensions.height < 15 ? (
-          <box flexGrow={1} alignItems="center" justifyContent="center">
-            <text fg={theme.warn}>make the window larger</text>
+      <box width="100%" height="100%" flexDirection="column" backgroundColor={theme.background}>
+        <box flexDirection="row" justifyContent="space-between" height={1} paddingX={1} flexShrink={0}>
+          <box flexDirection="row" flexShrink={1} overflow="hidden">
+            <text fg={theme.accent} flexShrink={0}>quietcrew</text>
+            <text fg={theme.dim} wrapMode="none">{sanitizeText(`  ${projectName}${branch ? `  ${branch}` : ""}`)}</text>
           </box>
-        ) : screen === "models" ? (
-          <ModelsScreen
-            team={team}
-            catalog={catalog}
-            onChange={setTeam}
-            initialRow={modelInitialRow}
-            providerFilter={editingPlanTask && plan ? team.find((agent) => agent.name === plan.tasks[planTask]?.agent)?.provider : undefined}
-            onOverride={editingPlanTask && plan ? (model, effort) => {
-              setPlan((current) => current ? {
-                ...current,
-                tasks: current.tasks.map((task, index) => index === planTask ? {
-                  ...task,
-                  model: model.id,
-                  effort: effort ?? task.effort,
-                } : task),
-              } : current);
-            } : undefined}
-            onClose={() => { setEditingPlanTask(false); goBack(); }}
-          />
-        ) : screen === "agent" ? (
-          <AgentScreen
-            team={team}
-            tasks={scheduledTasks}
-            transcripts={agentTranscripts}
-            pending={pendingAgent}
-            onSend={sendAgentMessage}
-            onClose={goBack}
-          />
-        ) : screen === "usage" ? (
-          <UsageScreen usage={usage} />
-        ) : screen === "team" ? (
-          <TeamScreen
-            team={team}
-            catalog={catalog}
-            onChange={setTeam}
-            onTools={(index) => { setConnectionAgent(index); setScreen("connections"); }}
-            onModels={(index) => {
-              setEditingPlanTask(false);
-              setModelInitialRow(index);
-              setScreen("models");
-            }}
-            onAskLead={() => {
-              teamProposalReturn.current = true;
-              goBack();
-              submit("Design a better team for this project and my goals. Ask any questions you need, or propose a complete replacement team now. You may add, remove, rename and customize agents for any kind of work, not only coding or game development.");
-            }}
-            onClose={goBack}
-          />
-        ) : screen === "connections" ? (
-          <ConnectionsScreen
-            agent={team[connectionAgent] ?? team[0]!}
-            connections={connections}
-            onChange={(changed) => setTeam((current) => current.map((agent) => agent.name === changed.name ? changed : agent))}
-            onImport={async () => {
-              const imported = await backend.importConnections?.();
-              if (imported) setConnections((current) => [...current, ...imported.filter((item) => !current.some((existing) => existing.name === item.name))]);
-            }}
-            onClose={goBack}
-          />
-        ) : screen === "diff" ? (
-          <DiffScreen
-            diff={diff}
-            onApply={async () => {
-              await backend.apply?.();
-              setNotice("Result staged for your commit");
-              goBack();
-            }}
-            onDiscard={async () => {
-              await backend.discard?.();
-              setNotice("Run discarded");
-              goBack();
-              if (backend.runs) setRuns(await backend.runs());
-            }}
-            onClose={goBack}
-          />
-        ) : screen === "runs" ? (
-          <RunsScreen
-            runs={runs}
-            onReview={async (run) => {
-              await backend.openRun?.(run);
-              if (backend.diff) setDiff(await backend.diff());
-              setScreen("diff");
-            }}
-            onClose={goBack}
-          />
-        ) : screen === "workflows" ? (
-          <WorkflowsScreen
-            names={workflows}
-            onLoad={async (name) => {
-              const loaded = await backend.loadWorkflow?.(name);
-              if (loaded) {
-                const createdAt = Date.now();
-                setPlan(loaded);
-                setPlanCreatedAt(createdAt);
-                setNow(createdAt);
-                setPlanFocused(shouldFocusPlan(inputRef.current));
-                goBack();
-              }
-            }}
-            onClose={goBack}
-          />
-        ) : screen === "menu" ? (
-          <box flexDirection="column" padding={2}>
-            <text fg={theme.text} marginBottom={2}>Quietcrew menu</text>
-            {menuItems.map((item, index) => (
-              <text key={item.id} fg={index === menuRow ? theme.accent : theme.dim}>
-                {`${index === menuRow ? "›" : " "} ${item.label}`}
-              </text>
-            ))}
-            <text fg={theme.dim} marginTop={2}>↑↓ choose   enter open   esc back</text>
+          <box flexDirection="row" flexShrink={0}>
+            {backend.autoMode() && <text fg={theme.warn}>AUTO  </text>}
+            {leadUsage && <text fg={theme.dim}>{sanitizeText(`${leadUsage.provider} ${compactUsage(leadUsage)}`)}</text>}
           </box>
-        ) : (
-          <ChatScreen
-            projectName={sanitizeText(projectName)}
-            cwd={sanitizeText(cwd)}
-            branch={sanitizeText(branch)}
-            team={team}
-            usage={usage}
-            connections={connections}
-            messages={messages}
-            plan={plan}
-            permission={permission}
-            permissionFocused={permissionFocused}
-            permissionCreatedAt={permissionCreatedAt}
-            planFocused={planFocused}
-            planCreatedAt={planCreatedAt}
-            planTools={planTools}
-            planTask={planTask}
-            input={input}
-            pending={pending}
-            queued={queuedPrompts}
-            autoMode={autoMode}
-            notice={notice}
-            sidebarVisible={sidebarVisible}
-            symbols="unicode"
-            width={dimensions.width}
-            now={now}
-            onInput={updateInput}
-            onSubmit={(value) => void submit(value)}
+        </box>
+        <box flexDirection="row" flexGrow={1} flexShrink={1}>
+          {(wide || !showBoard) && (
+            <box flexGrow={1} flexShrink={1} flexBasis={0} flexDirection="column">
+              <box
+                flexGrow={1} flexShrink={1} flexDirection="column" border borderStyle="rounded" borderColor={theme.border} paddingX={1}
+                title={sanitizeText(task ? ` ${task.id} · ${task.agent} · ${task.title} ` : ` ${lead} · ${leadRole?.model ?? leadRole?.provider ?? ""} `).slice(0, width - 10)}
+              >
+                {working || entries.some((entry) => task || entry.kind !== "note")
+                  ? <Conversation key={thread} entries={entries} name={name} color={color} working={working} details={details} syntax={syntax} scroll={conversation} />
+                  : task ? <text fg={theme.dim} marginTop={1}>{taskLook[task.state].label}</text> : <Welcome team={team} lead={lead} earlier={earlier} notes={entries.map((entry) => entry.text)} theme={theme} />}
+                {task?.state === "review" && <text fg={theme.warn} flexShrink={0}>◆ Ready for review. ctrl+r shows the changes, or type what should be different.</text>}
+              </box>
+              {question && (
+                <QuestionCard
+                  question={question} waiting={waiting.length - 1} active={!hasDraft && focus === "composer" && !popup} lastTyped={lastTyped} width={wide && showBoard ? width - boardWidth(width) : width}
+                  onAnswer={(answer) => {
+                    setQuestions((current) => current.filter((item) => item !== question));
+                    question.respond(answer);
+                  }}
+                />
+              )}
+            </box>
+          )}
+          {showBoard && (
+            <box width={wide ? boardWidth(width) : "100%"} flexShrink={0}>
+              <Board
+                tasks={tasks} team={team} lead={lead} leadBusy={backend.leadBusy()} selected={selected} open={thread} focused={focus === "board"} state={backend.state}
+                onSelect={(index) => show(tasks[index - 1]?.id ?? "lead")}
+              />
+            </box>
+          )}
+        </box>
+        {!wide && !showBoard && <BoardStrip tasks={tasks} open={thread} />}
+        <box border borderStyle="rounded" borderColor={focus === "composer" ? color : theme.border} backgroundColor={theme.panel} paddingX={1} flexShrink={0} title={queued ? ` ${queued} queued ` : undefined}>
+          <Composer
+            key={`${thread}:${composerKey}`} initial={drafts.current.get(thread) ?? ""} focused={focus === "composer" && !popup} height={height < 24 ? 2 : 3}
+            placeholder={task ? `Message ${task.agent} about ${task.id}` : `Tell ${lead} what you want, or write @agent to ask one directly`}
+            onInput={(value) => {
+              if (value === (drafts.current.get(thread) ?? "")) return;
+              drafts.current.set(thread, value);
+              lastTyped.current = Date.now();
+              setHasDraft(Boolean(value));
+            }}
+            onSubmit={submit}
+          />
+        </box>
+        <box height={1} paddingX={1} flexShrink={0} overflow="hidden">
+          <text fg={notice ? theme.warn : theme.dim} wrapMode="none">{sanitizeText(notice ?? (popup ? " " : hint))}</text>
+        </box>
+        {popup?.kind === "settings" && (
+          <Settings
+            backend={backend} tab={popup.tab} onTab={settings} actions={actions} usage={usage} height={height} onClose={close}
+            onDesignTeam={() => {
+              close();
+              show("lead");
+              setDraft("lead", "Design a team for this project. It should ");
+            }}
+            onResumed={() => {
+              // The board is a different one now: t1 is no longer the same task.
+              for (const id of drafts.current.keys()) if (id !== "lead") drafts.current.delete(id);
+              setQuestions((current) => current.filter((item) => !item.thread));
+              close();
+              show("lead");
+              setNotice("Continuing this conversation. Nothing runs until you write.");
+            }}
+          />
+        )}
+        {reviewed && (
+          <Review
+            key={reviewed.id} task={reviewed} load={(id) => backend.diff(id)} width={width} syntax={syntax} onClose={close}
+            onAccept={() => backend.accept(reviewed.id)} onReject={() => backend.reject(reviewed.id)}
+            onRequest={() => { close(); show(reviewed.id); }}
           />
         )}
       </box>
     </ThemeContext.Provider>
+  );
+}
+
+function boardWidth(width: number): number {
+  return Math.min(56, Math.max(36, Math.floor(width * 0.34)));
+}
+
+function Welcome({ team, lead, earlier, notes, theme }: { team: AgentRole[]; lead: string; earlier: StoredRun[]; notes: string[]; theme: Theme }) {
+  const unfinished = earlier.filter((run) => run.status === "unfinished").length;
+  return (
+    <box flexDirection="column" padding={1}>
+      <text fg={theme.text} marginBottom={1}>What should we make together?</text>
+      <text fg={theme.dim} wrapMode="word">{sanitizeText(`Describe it in your own words. ${lead} starts the right agents, and you can keep talking while they work.`)}</text>
+      {notes.map((note) => <text key={note} fg={theme.warn} marginTop={1} wrapMode="word">{sanitizeText(note)}</text>)}
+      {!notes.length && <text fg={theme.dim} marginTop={1} wrapMode="word">You review every change before it reaches your folder.</text>}
+      {!team.some((agent) => agent.access === "edit") && <text fg={theme.warn} marginTop={1} wrapMode="word">No agent may edit files yet. Press ctrl+g, choose an agent and set access to "can edit files".</text>}
+      {earlier[0] && <text fg={theme.accent} marginTop={1} wrapMode="word">{sanitizeText(`Continue where you left off: press ctrl+o. Last time: ${earlier[0].title ?? "unfinished work"}`)}</text>}
+      {unfinished > 0 && <text fg={theme.warn} marginTop={1} wrapMode="word">{`${unfinished} earlier ${unfinished === 1 ? "session has" : "sessions have"} unfinished work.`}</text>}
+    </box>
   );
 }

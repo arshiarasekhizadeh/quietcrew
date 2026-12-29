@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { parseColor } from "@opentui/core";
 import { builtInThemes, contrastRatio, getTheme } from "../../src/ui/theme.ts";
 import { validBinding } from "../../src/ui/keys.ts";
 
@@ -8,7 +9,21 @@ import { validBinding } from "../../src/ui/keys.ts";
   test("body text contrast is at least 4.5:1", () => {
     for (const name of builtInThemes.filter((theme) => theme !== "terminal")) {
       const theme = getTheme(name, false);
-      expect(contrastRatio(theme.text!, theme.background!)).toBeGreaterThanOrEqual(4.5);
+      for (const surface of [theme.background!, theme.panel!, theme.selection!, theme.addedBg!, theme.removedBg!]) {
+        expect(contrastRatio(theme.text!, surface)).toBeGreaterThanOrEqual(4.5);
+      }
+      for (const color of theme.agents!) expect(contrastRatio(color, theme.background!)).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  test("every colour is one the terminal library knows", () => {
+    // Unknown names are drawn as magenta.
+    const wrong = parseColor("no-such-colour").toString();
+    for (const name of builtInThemes) {
+      const { name: _name, agents, ...colors } = getTheme(name, false);
+      for (const color of [...Object.values(colors), ...agents!]) {
+        if (color !== "magenta") expect([color, parseColor(color).toString()]).not.toEqual([color, wrong]);
+      }
     }
   });
 

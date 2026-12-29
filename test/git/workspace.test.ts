@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { detectWorkspace, WorkspaceConflictError, WorktreeRun } from "../../src/workspace.ts";
+import { acceptTree, createTree, detectWorkspace, ignoredFiles, removeTree, saveTree, treeDiff } from "../../src/workspace.ts";
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -15,227 +15,194 @@ function git(cwd: string, ...args: string[]): string {
   return result.stdout.toString().trim();
 }
 
-async function repo(prefix = "quietcrew-git-"): Promise<{ cwd: string; state: string }> {
+async function repo(prefix = "quietcrew-git-") {
   const root = await mkdtemp(join(tmpdir(), prefix));
   roots.push(root);
   const cwd = join(root, "project");
-  const state = join(root, "state");
   await mkdir(cwd, { recursive: true });
   git(cwd, "init", "--quiet");
   git(cwd, "config", "user.name", "Test");
   git(cwd, "config", "user.email", "test@example.invalid");
-  await writeFile(join(cwd, "file.txt"), "base\n");
+  await writeFile(join(cwd, "file.txt"), "one\ntwo\nthree\nfour\nfive\nsix\nseven\n");
   git(cwd, "add", "-A");
   git(cwd, "commit", "--quiet", "-m", "initial");
-  return { cwd, state };
+  let next = 0;
+  const task = async (from?: string[]) => {
+    next += 1;
+    return createTree(cwd, join(root, "state with spaces", `t${next}`), `quietcrew/run/t${next}`, from);
+  };
+  return { root, cwd, task };
 }
 
-async function change(path: string, content: string): Promise<void> {
-  await mkdir(join(path, ".."), { recursive: true });
-  await writeFile(path, content);
-}
+const read = (cwd: string, file = "file.txt") => readFile(join(cwd, file), "utf8");
 
-describe("worktrees", () => {
-  test("uses distinct main/task branches for every task and parallel merges are serialized", async () => {
-    const { cwd, state } = await repo();
-    const run = await WorktreeRun.create(cwd, "run1", state);
-    expect(run.mainBranch).toBe("quietcrew/run1/main");
-    const one = await run.createTask("t1");
-    const two = await run.createTask("t2");
-    await change(join(one, "one.txt"), "one\n");
-    await change(join(two, "two.txt"), "two\n");
-    await Promise.all([run.finishEdit("t1"), run.finishEdit("t2")]);
-    expect(await readFile(join(run.mainPath, "one.txt"), "utf8")).toBe("one\n");
-    expect(await readFile(join(run.mainPath, "two.txt"), "utf8")).toBe("two\n");
-    expect(git(cwd, "branch", "--list", "quietcrew/run1*")).toContain("quietcrew/run1/t1");
+describe("task worktrees", () => {
+  test("nothing changes before accept, then exactly the task is staged", async () => {
+    const { cwd, task } = await repo("quiet crew paths ");
+    const branch = git(cwd, "branch", "--show-current");
+    const tree = await task();
+    await writeFile(join(tree.path, "new.txt"), "new\n");
+    await writeFile(join(tree.path, "blob.bin"), new Uint8Array([0, 1, 2, 255, 0]));
+    expect(await saveTree(tree, "work")).toEqual({ files: 2, added: 1, removed: 0 });
+    expect(await treeDiff(tree)).toContain("+new");
+    expect(git(cwd, "status", "--porcelain")).toBe("");
+    expect(await acceptTree(cwd, tree)).toEqual([]);
+    expect(git(cwd, "diff", "--cached", "--name-only")).toBe("blob.bin\nnew.txt");
+    expect(git(cwd, "branch", "--show-current")).toBe(branch);
+    expect([...new Uint8Array(await Bun.file(join(cwd, "blob.bin")).arrayBuffer())]).toEqual([0, 1, 2, 255, 0]);
   });
 
-  test("a conflict can be resolved once by the same task workspace", async () => {
-    const { cwd, state } = await repo();
-    const run = await WorktreeRun.create(cwd, "resolve", state);
-    const one = await run.createTask("t1");
-    const two = await run.createTask("t2");
-    await change(join(one, "file.txt"), "one\n");
-    await change(join(two, "file.txt"), "two\n");
-    await run.finishEdit("t1");
-    await run.finishEdit("t2", async (path, files) => {
-      expect(files).toEqual(["file.txt"]);
-      await writeFile(join(path, "file.txt"), "resolved\n");
-    });
-    expect(await readFile(join(run.mainPath, "file.txt"), "utf8")).toBe("resolved\n");
+  test("agents see uncommitted work, and accepting keeps it", async () => {
+    const { cwd, task } = await repo();
+    await writeFile(join(cwd, "file.txt"), (await read(cwd)).replace("one", "ONE"));
+    const tree = await task();
+    expect(await read(tree.path)).toStartWith("ONE");
+    await writeFile(join(tree.path, "other.txt"), "other\n");
+    await saveTree(tree, "work");
+    expect(await acceptTree(cwd, tree)).toEqual([]);
+    expect(await read(cwd)).toStartWith("ONE");
+    expect(git(cwd, "diff", "--name-only")).toBe("file.txt");
+    expect(git(cwd, "diff", "--cached", "--name-only")).toBe("other.txt");
   });
 
-  test("an unresolved conflict fails with file names", async () => {
-    const { cwd, state } = await repo();
-    const run = await WorktreeRun.create(cwd, "conflict", state);
-    const one = await run.createTask("t1");
-    const two = await run.createTask("t2");
-    await change(join(one, "file.txt"), "one\n");
-    await change(join(two, "file.txt"), "two\n");
-    await run.finishEdit("t1");
-    expect(run.finishEdit("t2", async () => undefined)).rejects.toThrow(WorkspaceConflictError);
+  test("parallel tasks are accepted one after another without committing in between", async () => {
+    const { cwd, task } = await repo();
+    const [one, two] = [await task(), await task()];
+    await writeFile(join(one.path, "file.txt"), (await read(cwd)).replace("one", "ONE"));
+    await writeFile(join(two.path, "file.txt"), (await read(cwd)).replace("seven", "SEVEN"));
+    await saveTree(one, "one");
+    await saveTree(two, "two");
+    expect(await acceptTree(cwd, one)).toEqual([]);
+    expect(await acceptTree(cwd, two)).toEqual([]);
+    expect(await read(cwd)).toBe("ONE\ntwo\nthree\nfour\nfive\nsix\nSEVEN\n");
+    // Work accepted earlier is visible to the next agent.
+    expect(await read((await task()).path)).toContain("SEVEN");
   });
 
-  test("retry cannot commit conflict markers", async () => {
-    const { cwd, state } = await repo();
-    const run = await WorktreeRun.create(cwd, "marker-retry", state);
-    const one = await run.createTask("t1");
-    const two = await run.createTask("t2");
-    await change(join(one, "file.txt"), "one\n");
-    await change(join(two, "file.txt"), "two\n");
-    await run.finishEdit("t1");
-    await expect(run.finishEdit("t2", async () => undefined)).rejects.toThrow(WorkspaceConflictError);
-    await expect(run.finishEdit("t2", async () => undefined)).rejects.toThrow(WorkspaceConflictError);
-    expect(git(run.mainPath, "log", "-1", "--pretty=%s")).not.toContain("resolve t2");
+  test("a conflict goes back to the task and leaves the folder alone", async () => {
+    const { cwd, task } = await repo();
+    const [one, two] = [await task(), await task()];
+    await writeFile(join(one.path, "file.txt"), "first\n");
+    await writeFile(join(two.path, "file.txt"), "second\n");
+    await saveTree(one, "one");
+    await saveTree(two, "two");
+    await acceptTree(cwd, one);
+    const before = git(cwd, "status", "--porcelain");
+    expect(await acceptTree(cwd, two)).toEqual(["file.txt"]);
+    expect(await read(cwd)).toBe("first\n");
+    expect(git(cwd, "status", "--porcelain")).toBe(before);
+    expect(saveTree(two, "unresolved")).rejects.toThrow("Unresolved conflicts: file.txt");
+    await writeFile(join(two.path, "file.txt"), "both\n");
+    await saveTree(two, "resolved");
+    expect(await treeDiff(two)).toContain("-first");
+    expect(await acceptTree(cwd, two)).toEqual([]);
+    expect(await read(cwd)).toBe("both\n");
   });
 
-  test("an abort queued behind another merge does not merge the task", async () => {
-    const { cwd, state } = await repo();
-    const run = await WorktreeRun.create(cwd, "abort-merge", state);
-    const path = await run.createTask("t1");
-    await change(join(path, "aborted.txt"), "do not merge\n");
-    const controller = new AbortController();
-    controller.abort();
-    await expect(run.finishEdit("t1", undefined, controller.signal)).rejects.toThrow();
-    expect(await Bun.file(join(run.mainPath, "aborted.txt")).exists()).toBe(false);
-  });
-
-  test("ordinary heading underlines are not treated as conflict markers", async () => {
-    const { cwd, state } = await repo();
-    await change(join(cwd, "file.txt"), "Heading\n=======\nbase\n");
+  test("unstaged edits in the same file are never overwritten", async () => {
+    const { cwd, task } = await repo();
+    const tree = await task();
+    await writeFile(join(tree.path, "file.txt"), (await read(cwd)).replace("one", "ONE"));
+    await saveTree(tree, "work");
+    const mine = (await read(cwd)).replace("seven", "mine");
+    await writeFile(join(cwd, "file.txt"), mine);
+    expect(acceptTree(cwd, tree)).rejects.toThrow("unstaged edits in file.txt");
+    await Bun.sleep(100);
+    expect(await read(cwd)).toBe(mine);
     git(cwd, "add", "file.txt");
-    git(cwd, "commit", "--quiet", "-m", "heading");
-    const run = await WorktreeRun.create(cwd, "heading", state);
-    const path = await run.createTask("t1");
-    await change(join(path, "other.txt"), "ok\n");
-    await run.finishEdit("t1");
-    expect(await Bun.file(join(run.mainPath, "other.txt")).exists()).toBe(true);
+    expect(await acceptTree(cwd, tree)).toEqual([]);
+    expect(await read(cwd)).toBe("ONE\ntwo\nthree\nfour\nfive\nsix\nmine\n");
   });
 
-  test("keeping the task version creates a merge resolution commit", async () => {
-    const { cwd, state } = await repo();
-    const run = await WorktreeRun.create(cwd, "keep-version", state);
-    const one = await run.createTask("t1");
-    const two = await run.createTask("t2");
-    await change(join(one, "file.txt"), "one\n");
-    await change(join(two, "file.txt"), "two\n");
-    await run.finishEdit("t1");
-    await run.finishEdit("t2", async (path) => {
-      await writeFile(join(path, "file.txt"), "two\n");
-    });
-    expect(await readFile(join(run.mainPath, "file.txt"), "utf8")).toBe("two\n");
-    expect(git(two, "log", "-1", "--pretty=%s")).toContain("resolve t2");
+  test("an untracked file in the way is never overwritten", async () => {
+    const { cwd, task } = await repo();
+    const tree = await task();
+    await writeFile(join(tree.path, "notes.txt"), "agent\n");
+    await saveTree(tree, "work");
+    await writeFile(join(cwd, "notes.txt"), "mine\n");
+    expect(acceptTree(cwd, tree)).rejects.toThrow("Your folder was not changed");
+    await Bun.sleep(100);
+    expect(await read(cwd, "notes.txt")).toBe("mine\n");
   });
 
-  test("stopping during conflict resolution does not merge", async () => {
-    const { cwd, state } = await repo();
-    const run = await WorktreeRun.create(cwd, "stop-resolution", state);
-    const one = await run.createTask("t1");
-    const two = await run.createTask("t2");
-    await change(join(one, "file.txt"), "one\n");
-    await change(join(two, "file.txt"), "two\n");
-    await run.finishEdit("t1");
-    const controller = new AbortController();
-    await expect(run.finishEdit("t2", async () => {
-      controller.abort();
-    }, controller.signal)).rejects.toThrow();
-    expect(await readFile(join(run.mainPath, "file.txt"), "utf8")).toBe("one\n");
+  test("a reviewer sees unaccepted work, and clashing work is reported", async () => {
+    const { cwd, task } = await repo();
+    const [one, two] = [await task(), await task()];
+    await writeFile(join(one.path, "file.txt"), "first\n");
+    await writeFile(join(two.path, "file.txt"), "second\n");
+    await saveTree(one, "one");
+    await saveTree(two, "two");
+    expect(await read((await task([one.branch])).path)).toBe("first\n");
+    expect(task([one.branch, two.branch])).rejects.toThrow("change the same lines");
+  });
+
+  test("works from a subfolder and with awkward git settings and hooks", async () => {
+    const { cwd, task } = await repo();
+    git(cwd, "config", "diff.noprefix", "true");
+    git(cwd, "config", "color.ui", "always");
+    await writeFile(join(cwd, ".git/hooks/pre-commit"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    await mkdir(join(cwd, "sub"));
+    const tree = await task();
+    await writeFile(join(tree.path, "top.txt"), "top\n");
+    await saveTree(tree, "work");
+    expect(await acceptTree(join(cwd, "sub"), tree)).toEqual([]);
+    expect(await read(cwd, "top.txt")).toBe("top\n");
+  });
+
+  test("work that git ignores is reported instead of vanishing", async () => {
+    const { cwd, task } = await repo();
+    await writeFile(join(cwd, ".gitignore"), "/secret/\n");
+    git(cwd, "add", "-A");
+    git(cwd, "commit", "--quiet", "-m", "ignore");
+    const tree = await task();
+    await mkdir(join(tree.path, "secret"));
+    await writeFile(join(tree.path, "secret/a.txt"), "a\n");
+    expect((await saveTree(tree, "work")).files).toBe(0);
+    expect(await ignoredFiles(tree)).toEqual(["secret/"]);
   });
 
   test("an agent switching branches fails", async () => {
-    const { cwd, state } = await repo();
-    const run = await WorktreeRun.create(cwd, "branch", state);
-    const path = await run.createTask("t1");
-    git(path, "checkout", "-q", "-b", "other");
-    expect(run.finishEdit("t1")).rejects.toThrow("switched branches");
+    const { task } = await repo();
+    const tree = await task();
+    git(tree.path, "checkout", "-q", "-b", "other");
+    expect(saveTree(tree, "work")).rejects.toThrow("switched branches");
   });
 
-  test("no changes and failing repository hooks do not block internal merges", async () => {
-    const { cwd, state } = await repo();
-    await writeFile(join(cwd, ".git/hooks/pre-commit"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-    await writeFile(join(cwd, ".git/hooks/pre-merge-commit"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-    const run = await WorktreeRun.create(cwd, "hooks", state);
-    await run.createTask("t1");
-    await run.finishEdit("t1");
-    expect(await readFile(join(run.mainPath, "file.txt"), "utf8")).toBe("base\n");
+  test("ordinary heading underlines are not conflict markers", async () => {
+    const { task } = await repo();
+    const tree = await task();
+    await writeFile(join(tree.path, "doc.md"), "Heading\n=======\n");
+    expect((await saveTree(tree, "work")).files).toBe(1);
   });
 
-  test("uncommitted work is warned about and absent from task worktrees", async () => {
-    const { cwd, state } = await repo();
-    await writeFile(join(cwd, "file.txt"), "uncommitted\n");
-    const run = await WorktreeRun.create(cwd, "dirty-start", state);
-    const path = await run.createTask("t1");
-    expect(run.dirtyAtStart).toBe(true);
-    expect(await readFile(join(path, "file.txt"), "utf8")).toBe("base\n");
-  });
-
-  test("Apply refuses a dirty tracked tree", async () => {
-    const { cwd, state } = await repo();
-    const run = await WorktreeRun.create(cwd, "dirty-apply", state);
-    await writeFile(join(cwd, "file.txt"), "dirty\n");
-    expect(run.apply()).rejects.toThrow("uncommitted changes");
-  });
-
-  test("Apply refuses after the user changes branches", async () => {
-    const { cwd, state } = await repo();
-    const run = await WorktreeRun.create(cwd, "other-branch", state);
-    git(cwd, "checkout", "-q", "-b", "user-branch");
-    expect(run.apply()).rejects.toThrow("current branch changed");
-  });
-
-  test("Apply detects conflicts without changing the user's file", async () => {
-    const { cwd, state } = await repo();
-    const run = await WorktreeRun.create(cwd, "apply-conflict", state);
-    const task = await run.createTask("t1");
-    await change(join(task, "file.txt"), "agent\n");
-    await run.finishEdit("t1");
-    await writeFile(join(cwd, "file.txt"), "user\n");
-    git(cwd, "add", "file.txt");
-    git(cwd, "commit", "--quiet", "-m", "user change");
-    expect(run.apply()).rejects.toThrow(WorkspaceConflictError);
-    expect(await readFile(join(cwd, "file.txt"), "utf8")).toBe("user\n");
-    expect(git(cwd, "diff", "--cached", "--name-only")).toBe("");
-  });
-
-  test("nothing changes before Apply, then exactly the result is staged", async () => {
-    const { cwd, state } = await repo("quiet crew paths ");
-    const run = await WorktreeRun.create(cwd, "apply", join(state, "with spaces"));
-    const branch = git(cwd, "branch", "--show-current");
-    const task = await run.createTask("t1");
-    await change(join(task, "feature.txt"), "feature\n");
-    await run.finishEdit("t1");
-    expect(git(cwd, "branch", "--show-current")).toBe(branch);
-    expect(git(cwd, "status", "--porcelain")).toBe("");
-    await run.apply();
-    expect(git(cwd, "branch", "--show-current")).toBe(branch);
-    expect(git(cwd, "diff", "--cached", "--name-only")).toBe("feature.txt");
-    expect(await readFile(join(cwd, "feature.txt"), "utf8")).toBe("feature\n");
-  });
-
-  test("confirmed discard removes only recorded Quietcrew branches", async () => {
-    const { cwd, state } = await repo();
+  test("removing a task deletes only Quietcrew's own branch", async () => {
+    const { cwd, task } = await repo();
     git(cwd, "branch", "user-keep");
-    const run = await WorktreeRun.create(cwd, "discard", state);
-    await run.createTask("t1");
-    await run.discard({ confirmed: true });
-    const branches = git(cwd, "branch", "--list");
-    expect(branches).toContain("user-keep");
-    expect(branches).not.toContain("quietcrew/discard");
+    const tree = await task();
+    await removeTree(cwd, tree);
+    expect(git(cwd, "branch", "--list")).toContain("user-keep");
+    expect(git(cwd, "branch", "--list")).not.toContain("quietcrew/");
+    expect(removeTree(cwd, { branch: "user-keep", path: tree.path })).rejects.toThrow("Refusing");
   });
 });
 
 describe("shared mode detection", () => {
-  test("detects every shared-mode case", async () => {
+  test("only folders git cannot copy are shared", async () => {
     const plain = await mkdtemp(join(tmpdir(), "quietcrew-shared-"));
     roots.push(plain);
     expect((await detectWorkspace(plain)).reason).toBe("not a git repo");
     git(plain, "init", "--quiet");
     expect((await detectWorkspace(plain)).reason).toBe("no commits");
+    const { cwd } = await repo();
+    await writeFile(join(cwd, ".gitmodules"), "");
+    expect((await detectWorkspace(cwd)).reason).toBe("submodules present");
+  });
 
-    for (const [file, reason] of [[".gitmodules", "submodules present"], ["ProjectSettings/ProjectVersion.txt", "Unity project"], ["Game.uproject", "Unreal project"]] as const) {
-      const { cwd } = await repo();
-      await change(join(cwd, file), "fixture\n");
-      expect((await detectWorkspace(cwd)).reason).toBe(reason);
-    }
+  test("Unity and Unreal projects get worktrees and review", async () => {
+    const { cwd } = await repo();
+    await mkdir(join(cwd, "ProjectSettings"));
+    await writeFile(join(cwd, "ProjectSettings/ProjectVersion.txt"), "m_EditorVersion: 6000\n");
+    await writeFile(join(cwd, "Game.uproject"), "{}");
+    expect((await detectWorkspace(cwd)).mode).toBe("worktree");
   });
 });

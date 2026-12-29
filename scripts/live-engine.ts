@@ -1,179 +1,106 @@
-import { AcpSession } from "../src/acp.ts";
-import { decidePermission } from "../src/permissions.ts";
-import { Scheduler, LimitReachedError } from "../src/scheduler.ts";
-import { providerCommand, adapterDirectory, providers, type ProviderName } from "../src/providers.ts";
-import { WorktreeRun } from "../src/workspace.ts";
-import type { ApprovedPlan } from "../src/plan.ts";
-import type { RequestPermissionRequest, ToolCallUpdate } from "@agentclientprotocol/sdk";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { parseConfig, saveInitialConfig, type AgentConfig } from "../src/config.ts";
+import { LiveBackend } from "../src/live.ts";
 
+// Runs a real lead and real agents in a throwaway repository. Uses your provider logins, never your settings.
 const root = await mkdtemp(join(tmpdir(), "quietcrew-live-engine-"));
 const cwd = join(root, "project");
-const state = join(root, "state");
-await mkdir(cwd, { recursive: true, mode: 0o700 });
-git(cwd, "init", "--quiet");
-git(cwd, "config", "user.name", "Quietcrew Probe");
-git(cwd, "config", "user.email", "probe@example.invalid");
-await writeFile(join(cwd, "README.md"), "Live engine probe\n");
-git(cwd, "add", "-A");
-git(cwd, "commit", "--quiet", "-m", "initial");
-const originalBranch = git(cwd, "branch", "--show-current");
-const selected: Partial<Record<ProviderName, { mode?: string; model?: string; effort?: string }>> = {};
-const replies = new Map<string, string>();
-const permissionLog = new Map<string, string[]>();
-let run: WorktreeRun | undefined;
-let error = "";
-let reviewPassed = false;
-let applyPassed = false;
-const retries: string[] = [];
-
-try {
-  run = await WorktreeRun.create(cwd, "live", state);
-  const plan: ApprovedPlan = {
-    title: "Two isolated edits and review",
-    tasks: [
-      { id: "t1", title: "Claude edit", agent: "builder", mode: "edit", after: [], use: [], instructions: "Create claude.txt containing exactly claude and a newline. Use your file writing tool. Never use a terminal or shell." },
-      { id: "t2", title: "OpenCode edit", agent: "scout", mode: "edit", after: [], use: [], instructions: "Create opencode.txt containing exactly opencode and a newline. Use your file writing tool. Never use a terminal or shell." },
-      { id: "t3", title: "Codex review", agent: "reviewer", mode: "read", after: ["t1", "t2"], use: [], instructions: "Read claude.txt and opencode.txt. Reply exactly REVIEW_OK if both contain the expected text; otherwise reply REVIEW_FAILED. Do not edit or run commands." },
-    ],
-  };
-  const scheduler = new Scheduler(plan, {
-    goal: plan.title,
-    maxParallel: 2,
-    agentInstructions: {
-      builder: "You are a careful coding agent.",
-      scout: "You are a careful coding agent.",
-      reviewer: "You are a read-only reviewer.",
-    },
-    run: async ({ task, prompt }) => {
-      const provider: ProviderName = task.id === "t1" ? "claude" : task.id === "t2" ? "opencode" : "codex";
-      const path = task.attempt === 0 ? await run!.createTask(task.id) : run!.taskPath(task.id);
-      const session = await startSession(provider, path, task.id, task.mode);
-      try {
-        const response = await withTimeout(session.prompt(prompt), 90_000);
-        if (response.stopReason !== "end_turn") throw new Error(`Unexpected stop reason ${response.stopReason}`);
-        if (task.mode === "edit") {
-          const expected = join(path, `${provider}.txt`);
-          const content = await readFile(expected, "utf8");
-          if (content !== `${provider === "codex" ? "codex" : provider}\n`) throw new Error(`${provider} produced unexpected file content`);
-          await run!.finishEdit(task.id);
-        } else {
-          if (!replies.get(task.id)?.includes("REVIEW_OK") || replies.get(task.id)?.includes("REVIEW_FAILED")) {
-            throw new Error(`Reviewer did not confirm both merged files; reply ${JSON.stringify((replies.get(task.id) ?? "").slice(0, 120))}`);
-          }
-          await run!.finishRead(task.id);
-          reviewPassed = true;
-        }
-        return `${task.title} completed`;
-      } finally {
-        await session.dispose();
-        await expectGroupExited(session.pid);
-      }
-    },
-  });
-  await scheduler.start();
-  const retryTasks = scheduler.snapshot().filter((task) => task.mode === "edit" && task.state === "failed" && task.attempt === 0);
-  for (const task of retryTasks) {
-    retries.push(task.id);
-    scheduler.retry(task.id);
-  }
-  if (retryTasks.length) await scheduler.waitForIdle();
-  const reviewRetry = scheduler.snapshot().find((task) => task.id === "t3" && task.state === "failed" && task.attempt === 0);
-  if (reviewRetry) {
-    retries.push(reviewRetry.id);
-    scheduler.retry(reviewRetry.id);
-    await scheduler.waitForIdle();
-  }
-  const states = scheduler.snapshot().map((task) => `${task.id}:${task.state}`).join(", ");
-  if (states !== "t1:done, t2:done, t3:done") {
-    const details = scheduler.snapshot().map((task) => `${task.id}:${task.state}:${task.error ?? "no error"}; permissions ${(permissionLog.get(task.id) ?? []).join(",") || "none"}`).join("; ");
-    throw new Error(`Unexpected task states ${details}`);
-  }
-  if (git(cwd, "branch", "--show-current") !== originalBranch) throw new Error("Original branch changed before Apply");
-  if (git(cwd, "status", "--porcelain") !== "") throw new Error("Original index or files changed before Apply");
-  await run.apply();
-  const staged = git(cwd, "diff", "--cached", "--name-only").split("\n").sort();
-  if (staged.join(",") !== "claude.txt,opencode.txt") throw new Error(`Unexpected staged files ${staged.join(",")}`);
-  if (git(cwd, "branch", "--show-current") !== originalBranch) throw new Error("Apply changed the branch");
-  applyPassed = true;
-} catch (caught) {
-  error = caught instanceof Error ? caught.message : String(caught);
-} finally {
-  if (run) await run.discard({ confirmed: true }).catch(() => undefined);
-}
-
-const passed = !error && reviewPassed && applyPassed;
-await writeFile(
-  "docs/engine.md",
-  `# Engine verification\n\nM3 live run in a temporary Git repository. No local paths or transcripts are recorded.\n\n- Result: **${passed ? "PASS" : "FAIL"}**\n- Parallel edits: Claude and OpenCode, each in its own worktree\n- Review: Codex in a read-only worktree created from the merged run branch\n- Retries used: ${retries.join(", ") || "none"}\n- Before Apply: original branch, index and files unchanged\n- Apply: exactly claude.txt and opencode.txt staged\n- Processes: all agent process groups exited\n\n## Live settings\n\n${Object.entries(selected).map(([name, value]) => `- ${name}: mode ${value?.mode}; model ${value?.model}; effort ${value?.effort}`).join("\n")}\n\n${error ? `## Error\n\n${error.replaceAll(root, "<temp>").replaceAll(process.env.HOME ?? "", "~")}\n` : ""}`.trimEnd() + "\n",
-);
-await rm(root, { recursive: true, force: true });
-console.log(passed ? "M3 live engine run passed" : `M3 live engine run failed: ${error}`);
-if (!passed) process.exit(1);
-
-async function startSession(provider: ProviderName, cwd: string, id: string, access: "read" | "edit"): Promise<AcpSession> {
-  const { command, env } = providerCommand(provider, adapterDirectory(), cwd, access);
-  const session = await AcpSession.start({
-    command,
-    cwd,
-    env,
-    stderrPath: join(root, `${id}-stderr.log`),
-    onPermission: (request: RequestPermissionRequest, known: ToolCallUpdate | undefined) => {
-      const choice = decidePermission(request, known, {
-        agent: id,
-        access,
-        workspace: cwd,
-      });
-      const kind = request.toolCall.kind ?? known?.kind ?? "missing";
-      const log = permissionLog.get(id) ?? [];
-      log.push(`${kind}:${choice}`);
-      permissionLog.set(id, log);
-      return choice === "allow" ? "allow" : "deny";
-    },
-    onUpdate: ({ update }) => {
-      if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") {
-        replies.set(id, `${replies.get(id) ?? ""}${update.content.text}`);
-      }
-    },
-  });
-  replies.set(id, "");
-  await session.listOptions();
-  await session.newSession();
-  const current = session.selectedConfig;
-  await session.configure({
-    mode: provider === "codex" && access === "read" ? "read-only" : providers[provider].requiredMode,
-    model: current.model,
-    effort: current.effort,
-    skipModeSet: providers[provider].skipModeSet,
-  });
-  selected[provider] = session.selectedConfig;
-  return session;
-}
-
-function git(cwd: string, ...args: string[]): string {
+await mkdir(cwd);
+const git = (...args: string[]): string => {
   const result = Bun.spawnSync(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
   if (result.exitCode !== 0) throw new Error(result.stderr.toString());
   return result.stdout.toString().trim();
-}
+};
+git("init", "--quiet");
+git("config", "user.name", "Quietcrew Probe");
+git("config", "user.email", "probe@example.invalid");
+await writeFile(join(cwd, "README.md"), "Live engine probe\n");
+git("add", "-A");
+git("-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "initial");
+process.env.XDG_CONFIG_HOME = join(root, "config");
+process.env.XDG_STATE_HOME = join(root, "state");
 
-async function expectGroupExited(pid: number): Promise<void> {
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    try {
-      process.kill(-pid, 0);
-      await Bun.sleep(10);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ESRCH") return;
-      throw error;
-    }
+const agent = (name: string, provider: string, access: "read" | "edit", about: string, model?: string): AgentConfig => ({
+  name, provider, access, about, model, instructions: "Do exactly what is asked, in the simplest way.", use: [], path: "", hash: "", project: false, warnings: [],
+});
+await saveInitialConfig(parseConfig("version: 1\n"), [
+  agent("lead", "claude", "read", "Coordinates the crew"),
+  agent("builder", "claude", "edit", "Writes files"),
+  agent("scout", "opencode", "edit", "Writes files"),
+  agent("reviewer", "codex", "read", "Checks files"),
+  // The model name an older version saved for Antigravity.
+  agent("helper", "antigravity", "read", "Answers questions", "gemini-4-neon-low"),
+]);
+
+const started = Date.now();
+const seconds = () => Math.round((Date.now() - started) / 1000);
+const backend = await LiveBackend.start(cwd);
+const asked: string[] = [];
+backend.onQuestion((question) => {
+  asked.push(question.title);
+  console.log(`${seconds()}s denied: ${question.title}: ${question.body}`);
+  question.respond("deny");
+});
+const text = (thread: string) => backend.state.thread(thread).filter((entry) => entry.kind === "agent").map((entry) => entry.text).join("\n");
+const byAgent = (name: string) => backend.tasks().filter((task) => task.agent === name);
+async function until(check: () => boolean, what: string, limit = 150): Promise<void> {
+  const end = Date.now() + limit * 1000;
+  while (!check()) {
+    const broken = backend.tasks().find((task) => ["failed", "limit"].includes(task.state));
+    const error = backend.state.thread("lead").find((entry) => entry.kind === "error");
+    if (broken || error) throw new Error(`${what}: ${broken?.agent ?? "lead"}: ${broken?.error ?? error?.text}`);
+    if (Date.now() > end) throw new Error(`${what}: timed out`);
+    await Bun.sleep(100);
   }
-  throw new Error("Agent process group remains");
+  console.log(`${seconds()}s ${what}`);
 }
 
-async function withTimeout<T>(promise: Promise<T>, milliseconds: number): Promise<T> {
-  return Promise.race([
-    promise,
-    new Promise<never>((_, reject) => setTimeout(() => reject(new Error("Live prompt timed out")), milliseconds)),
-  ]);
+const checks: string[] = [];
+let failure = "";
+try {
+  backend.send("@helper Read README.md and reply with only its first word.");
+  backend.send("Start exactly three tasks. builder: create claude.txt containing exactly the word claude. scout: create opencode.txt containing exactly the word opencode. reviewer, after both: read both files and reply REVIEW_OK if they are right, otherwise REVIEW_FAILED.");
+  await until(() => byAgent("builder").length === 1 && byAgent("scout").length === 1, "the lead started the work");
+  checks.push("The lead turned one message into parallel tasks");
+  await until(() => !backend.leadBusy(), "the lead is free again");
+  if (backend.tasks().every((task) => task.state !== "running")) throw new Error("Nothing was still running when the lead became free");
+  backend.send("In one short sentence and without starting tasks: who is working right now?");
+  await until(() => !backend.leadBusy() && backend.state.thread("lead").at(-1)?.kind === "agent", "the lead answered during the work");
+  checks.push("The lead answered while agents were working");
+  await until(() => byAgent("helper")[0]?.state === "done", "Antigravity answered");
+  if (!/live/i.test(text(byAgent("helper")[0]!.id))) throw new Error(`Antigravity replied: ${text(byAgent("helper")[0]!.id)}`);
+  checks.push("Antigravity ran with an old saved model name");
+  await until(() => byAgent("reviewer")[0]?.state === "done", "Codex reviewed unaccepted work");
+  if (!text(byAgent("reviewer")[0]!.id).includes("REVIEW_OK")) throw new Error(`Codex replied: ${text(byAgent("reviewer")[0]!.id)}`);
+  checks.push("Codex reviewed both results before they were accepted");
+  if (git("status", "--porcelain")) throw new Error("The folder changed before anything was accepted");
+  const [first, second] = [byAgent("builder")[0]!, byAgent("scout")[0]!];
+  await backend.accept(first.id);
+  if (git("diff", "--cached", "--name-only") !== "claude.txt") throw new Error("Accept staged something else");
+  checks.push("Accepting one task changed only that task's file");
+  backend.message(second.id, "Also create second.txt containing exactly the word more.");
+  await until(() => backend.tasks().find((task) => task.id === second.id)?.changes?.files === 2, "OpenCode made a requested change");
+  await until(() => backend.tasks().find((task) => task.id === second.id)?.state === "review", "ready for review again");
+  await backend.accept(second.id);
+  if (git("diff", "--cached", "--name-only") !== "claude.txt\nopencode.txt\nsecond.txt") throw new Error("Unexpected staged files");
+  if ((await readFile(join(cwd, "opencode.txt"), "utf8")).trim() !== "opencode") throw new Error("Unexpected file content");
+  checks.push("A change requested during review landed in the same task");
+} catch (error) {
+  failure = error instanceof Error ? error.message : String(error);
+} finally {
+  await backend.dispose();
 }
+if (!failure && git("branch", "--list", "quietcrew/*")) failure = "Task branches were left behind";
+await rm(root, { recursive: true, force: true });
+await writeFile("docs/engine.md", `# Engine verification
+
+\`bun run probe:engine\` runs a real lead and four real agents in a temporary Git repository. No local paths or transcripts are recorded.
+
+- Result: **${failure ? "FAIL" : "PASS"}** in ${seconds()} s
+${checks.map((check) => `- ${check}`).join("\n")}
+- Questions asked (all denied): ${asked.length}
+${failure ? `\n## Error\n\n${failure.replaceAll(root, "<temp>").replaceAll(process.env.HOME ?? "", "~")}\n` : ""}`);
+console.log(failure ? `Failed: ${failure}` : `Passed: ${checks.length} checks, ${asked.length} questions`);
+process.exit(failure ? 1 : 0);

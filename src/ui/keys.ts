@@ -5,22 +5,19 @@ export const keys = {
   models: "ctrl+p",
   usage: "ctrl+u",
   team: "ctrl+g",
-  agents: "ctrl+o",
+  review: "ctrl+r",
+  history: "ctrl+o",
+  details: "ctrl+t",
   auto: "ctrl+a",
-  sidebar: "ctrl+b",
+  board: "ctrl+b",
   stop: "ctrl+x",
   quit: "ctrl+c",
-  approve: "return",
   newline: "ctrl+j",
-  edit: "e",
-  discard: "x",
-  tools: "t",
-  model: "m",
-  save: "s",
-  preset: "p",
+  enter: "return",
   select: "space",
   back: "escape",
   focus: "tab",
+  previous: "shift+tab",
   up: "up",
   down: "down",
   left: "left",
@@ -47,6 +44,7 @@ export function matchesKey(event: KeyEvent, binding: KeyBinding): boolean {
   return event.name === name;
 }
 
-export function bindingLabel(binding: KeyBinding): string {
-  return binding.replace("return", "enter").replace("escape", "esc");
+/** -1 for up, 1 for down, 0 for anything else. */
+export function verticalStep(event: KeyEvent): number {
+  return matchesKey(event, keys.up) ? -1 : matchesKey(event, keys.down) ? 1 : 0;
 }

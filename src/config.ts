@@ -120,11 +120,14 @@ export class ConfigLoader {
     };
   }
 
-  async updateNested(section: "mcp" | "tools", name: string, value: unknown): Promise<QuietcrewConfig> {
+  async updateNested(section: "mcp" | "tools" | "presets", name: string, value: unknown): Promise<QuietcrewConfig> {
     if (!this.current) throw new Error("Load a valid config before editing it");
     if (!/^[a-z][a-z0-9-]*$/.test(name)) throw new Error(`Invalid ${section} name ${name}`);
     const encoded = JSON.stringify(value);
     const lines = this.source.split("\n");
+    // An empty section may be written as "{}" on its own line; entries cannot follow that.
+    const empty = lines.findIndex((line, index) => /^\s+\{\}\s*$/.test(line) && new RegExp(`^${section}:\\s*$`).test(lines[index - 1] ?? ""));
+    if (empty >= 0) lines.splice(empty, 1);
     const sectionLine = lines.findIndex((line) => new RegExp(`^${section}:`).test(line));
     const sectionEnd = sectionLine < 0 ? lines.length : lines.findIndex((line, index) => index > sectionLine && /^[^\s#][^:]*:/.test(line));
     const end = sectionEnd < 0 ? lines.length : sectionEnd;
@@ -289,6 +292,7 @@ export async function updateAgentFile(agent: AgentConfig): Promise<void> {
   const match = source.match(/^(---\r?\n)([\s\S]*?)(\r?\n---\r?\n?)([\s\S]*)$/);
   if (!match) throw new Error(`${agent.path}: cannot safely update frontmatter`);
   let frontmatter = updateYamlScalars(match[2] ?? "", {
+    about: agent.about,
     provider: agent.provider,
     access: agent.access,
     ...(agent.model ? { model: agent.model } : {}),

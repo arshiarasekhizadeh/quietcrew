@@ -194,6 +194,10 @@ export class AcpSession {
     }
   }
 
+  get id(): string | undefined {
+    return this.sessionId;
+  }
+
   get capabilities(): InitializeResponse["agentCapabilities"] {
     return this.initialization.agentCapabilities;
   }
@@ -255,6 +259,22 @@ export class AcpSession {
     return response;
   }
 
+  /** Reopens an earlier session with everything it remembers. False when the provider cannot, so a new one is needed. */
+  async resumeSession(sessionId: string, mcpServers: McpServer[] = []): Promise<boolean> {
+    if (!this.capabilities?.sessionCapabilities?.resume) return false;
+    const response = await this.agent.request(
+      acp.methods.agent.session.resume,
+      { sessionId, cwd: this.cwd, mcpServers },
+      { cancellationSignal: AbortSignal.timeout(30_000) },
+    ).catch(() => undefined);
+    // Without its options the mode could not be verified before the first prompt.
+    if (!response?.configOptions) return false;
+    this.sessionId = sessionId;
+    this.configOptions = response.configOptions;
+    this.currentMode = response.modes?.currentModeId ?? this.currentMode;
+    return true;
+  }
+
   async configure(config: SessionConfig): Promise<void> {
     if (!this.sessionId) throw new Error("Create the ACP session first");
 
@@ -281,7 +301,9 @@ export class AcpSession {
     if (config.model) {
       const model = findConfigOption(this.configOptions, "model");
       if (!model) throw new Error("Choose a model: this provider has no model option");
-      await this.setConfig(model.id, config.model, "model");
+      const wanted = splitModelId(config.model, this.models);
+      await this.setConfig(model.id, wanted.model, "model");
+      config = { ...config, effort: config.effort ?? wanted.effort };
     }
     if (config.effort) {
       const effort = findConfigOption(this.configOptions, "thought_level");
@@ -439,6 +461,14 @@ export class AcpSession {
       // Process teardown can close stderr while the connection is shutting down.
     }
   }
+}
+
+/** Antigravity's CLI lists `model-effort` names, but its sessions take the model and the effort separately. */
+export function splitModelId(id: string, models: string[]): { model: string; effort?: string } {
+  const match = /^(.+)-(low|medium|high|xhigh)$/.exec(id);
+  return match && !models.includes(id) && models.includes(match[1]!)
+    ? { model: match[1]!, effort: match[2] }
+    : { model: id };
 }
 
 function currentValue(option: SessionConfigOption | undefined): string | undefined {

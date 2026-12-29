@@ -229,6 +229,8 @@ export async function loadProviderCatalog(name: ProviderName, cwd: string): Prom
   });
   try {
     await session.listOptions();
+    // Without session/options the only reliable list is the one a session offers; CLI names can differ.
+    if (!session.modelOptions.length) await session.newSession();
     const options = session.modelOptions;
     const models = options.length ? options.map((model) => model.id) : await cliModels(name);
     const labels = Object.fromEntries(options.map((model) => [model.id, model.label]));

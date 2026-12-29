@@ -1,14 +1,20 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { testRender } from "@opentui/react/test-utils";
 import { App } from "../../src/ui/App.tsx";
+import { groupEntries } from "../../src/ui/Conversation.tsx";
+import { splitDiff } from "../../src/ui/Review.tsx";
 import { builtInThemes } from "../../src/ui/theme.ts";
-import { TestBackend, planReply } from "./helpers.tsx";
+import type { Question } from "../../src/ui/types.ts";
+import { TestBackend, testDiff } from "./helpers.tsx";
 
 const originalError = console.error;
 beforeAll(() => {
   console.error = (...args: unknown[]) => {
     // Native OpenTUI events intentionally do not use React's DOM-oriented act scheduler.
-    if (typeof args[0] === "string" && args[0].includes("act(...)")) return;
+    if (typeof args[0] === "string" && args[0].includes("act(")) return;
     originalError(...args);
   };
 });
@@ -16,521 +22,431 @@ afterAll(() => {
   console.error = originalError;
 });
 
-const openCleanups: Array<() => Promise<void>> = [];
+const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
-  while (openCleanups.length) await openCleanups.pop()?.();
+  while (cleanups.length) await cleanups.pop()?.();
 });
 
-async function renderApp(backend = new TestBackend(), theme = "quiet", width = 100, height = 30, cwd?: string) {
-  const setup = await testRender(<App backend={backend} initialTheme={theme} cwd={cwd} />, { width, height });
-  // OpenTUI native key, resize and stream events are outside React's act scope.
+async function open(backend = new TestBackend(), { theme = "quiet", width = 120, height = 32 } = {}) {
+  let exits = 0;
+  const setup = await testRender(<App backend={backend} projectName="game" initialTheme={theme} onExit={() => { exits += 1; }} />, { width, height, exitOnCtrlC: false });
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
-  openCleanups.push(() => setup.dispose());
-  await setup.flush();
-  return { setup, backend };
+  cleanups.push(() => setup.dispose());
+  const settle = async (milliseconds = 40) => {
+    await Bun.sleep(milliseconds);
+    await setup.renderOnce();
+    return setup.captureCharFrame();
+  };
+  const see = async (text: string) => {
+    let frame = "";
+    for (let attempt = 0; attempt < 60; attempt += 1) {
+      frame = await settle(20);
+      if (frame.includes(text)) return frame;
+    }
+    throw new Error(`"${text}" never appeared:\n${frame}`);
+  };
+  await settle();
+  return { setup, backend, input: setup.mockInput, settle, see, exits: () => exits };
 }
 
-describe("responsive chat", () => {
+function question(overrides: Partial<Question> = {}): { question: Question; answers: string[] } {
+  const answers: string[] = [];
+  return { answers, question: { id: "q", title: "builder wants to run a command", body: "npm install", remember: true, respond: (answer) => answers.push(answer), ...overrides } };
+}
+
+describe("layout", () => {
   for (const theme of builtInThemes) {
     for (const width of [80, 140]) {
       test(`${theme} renders at ${width} columns`, async () => {
-        const { setup } = await renderApp(new TestBackend(), theme, width);
-        const frame = setup.captureCharFrame();
+        const { see } = await open(new TestBackend(), { theme, width });
+        const frame = await see("60% left");
         expect(frame).toContain("What should we make together?");
-        expect(frame).toContain("ctrl+k menu");
-        expect(frame).not.toContain("┌");
-        if (width === 80) expect(frame).toContain("6 agents");
-        if (width === 140) {
-          expect(frame).toContain("TEAM");
-          expect(frame).toContain("reviewer");
-          expect(frame).toMatch(/fake\/claude {2,}/);
-        }
+        expect(frame).toContain("game  main");
+        expect(frame.includes("Board")).toBe(width === 140);
       });
     }
   }
 
-  test("small terminals show a resize message and recover", async () => {
-    const { setup } = await renderApp(new TestBackend(), "quiet", 80, 30);
+  test("small windows ask for more room and recover", async () => {
+    const { setup, see } = await open();
     setup.resize(50, 10);
-    await setup.flush();
-    expect(setup.captureCharFrame()).toContain("make the window larger");
+    await see("make the window larger");
     setup.resize(100, 30);
-    await setup.flush();
-    expect(setup.captureCharFrame()).toContain("What should we make together?");
+    await see("What should we make together?");
   });
 
-  test("shows the working directory and registered MCP connections", async () => {
-    const { setup } = await renderApp(new TestBackend(), "quiet", 100, 30, "/workspace/my-game");
-    await setup.waitForFrame((frame) => frame.includes("docs (unused)"));
-    const frame = setup.captureCharFrame();
-    expect(frame).toContain("/workspace/my-game");
-    expect(frame).toContain("MCP");
-    expect(frame).toContain("docs (unused)");
-  });
-});
-
-describe("composer", () => {
-  test("ctrl+j inserts a newline and enter submits the full draft", async () => {
+  test("tells the user when nobody may edit files", async () => {
     const backend = new TestBackend();
-    const { setup } = await renderApp(backend, "quiet", 100);
-    await setup.mockInput.typeText("first line");
-    setup.mockInput.pressKey("j", { ctrl: true });
-    await setup.mockInput.typeText("second line");
-    await setup.flush();
-    expect(backend.sent).toEqual([]);
-    expect(setup.captureCharFrame()).toContain("second line");
-    setup.mockInput.pressEnter();
-    await setup.flush();
-    expect(backend.sent).toEqual(["first line\nsecond line"]);
-    expect(setup.captureCharFrame()).toContain("Describe a change. The coordinator plans first.");
-    expect(setup.captureCharFrame()).toContain("lead · claude · high");
+    backend.agents = backend.agents.map((agent) => ({ ...agent, access: "read" }));
+    const { see } = await open(backend);
+    await see("No agent may edit files yet");
   });
 
-  test("accepts and clears a queued prompt while the coordinator is busy", async () => {
+  test("says up front when agents work without review", async () => {
     const backend = new TestBackend();
-    backend.defer();
-    const { setup } = await renderApp(backend, "quiet", 100);
-    await setup.mockInput.typeText("first prompt");
-    setup.mockInput.pressEnter();
-    await setup.flush();
-    await setup.mockInput.typeText("second prompt");
-    setup.mockInput.pressEnter();
-    await setup.flush();
-    expect(backend.sent).toEqual(["first prompt"]);
-    expect(setup.captureCharFrame()).toContain("1 queued");
-    expect(setup.captureCharFrame()).toContain("Describe a change. The coordinator plans first.");
-    backend.finish("first reply");
-    await Bun.sleep(60);
-    await setup.flush();
-    expect(backend.sent).toEqual(["first prompt", "second prompt"]);
-  });
-});
-
-describe("transcript scrolling", () => {
-  test("page up scrolls long agent output while the composer stays visible", async () => {
-    const backend = new TestBackend(Array.from({ length: 80 }, (_, index) => `line ${index}`).join("\n"));
-    const { setup } = await renderApp(backend, "quiet", 100, 24);
-    await setup.mockInput.typeText("long reply");
-    setup.mockInput.pressEnter();
-    await setup.waitForFrame((frame) => frame.includes("line 79"));
-    for (let index = 0; index < 20; index += 1) setup.mockInput.pressKey("\u001b[5~");
-    await setup.flush();
-    const frame = setup.captureCharFrame();
-    expect(frame).toContain("line 0");
-    expect(frame).toContain("lead · claude · high");
-  });
-});
-
-describe("models", () => {
-  test("a role model can be changed in three key presses plus search text", async () => {
-    const { setup } = await renderApp(new TestBackend(), "quiet", 140);
-    setup.mockInput.pressKey("p", { ctrl: true });
-    await setup.flush();
-    expect(setup.captureCharFrame()).toContain("Models");
-    setup.mockInput.pressEnter();
-    await setup.flush();
-    await setup.mockInput.typeText("local");
-    await setup.flush();
-    expect(setup.captureCharFrame()).toContain("opencode/fake/local");
-    setup.mockInput.pressEnter();
-    await setup.flush();
-    const frame = setup.captureCharFrame();
-    expect(frame).toContain("fake/local");
-    expect(frame).toContain("What should we make together?");
+    backend.state.add("lead", "note", "There is no review step");
+    const { see } = await open(backend);
+    expect(await see("There is no review step")).toContain("What should we make together?");
   });
 
-  test("searches friendly model names as well as provider IDs", async () => {
-    const backend = new TestBackend();
-    backend.models = async () => ({
-      claude: [{ provider: "claude", id: "opus", label: "Opus 5.6", efforts: ["high"] }],
-    });
-    const { setup } = await renderApp(backend, "quiet", 140);
-    setup.mockInput.pressKey("p", { ctrl: true });
-    await setup.flush();
-    setup.mockInput.pressEnter();
-    await setup.flush();
-    await setup.mockInput.typeText("5.6");
-    await setup.flush();
-    expect(setup.captureCharFrame()).toContain("claude/opus · Opus 5.6");
-  });
-
-  test("keeps model selections visible beyond the first page", async () => {
-    const backend = new TestBackend();
-    backend.models = async () => ({
-      claude: Array.from({ length: 12 }, (_, index) => ({
-        provider: "claude",
-        id: `opus-${index}`,
-        label: `Opus ${index}`,
-        efforts: ["high"],
-      })),
-    });
-    const { setup } = await renderApp(backend, "quiet", 140);
-    setup.mockInput.pressKey("p", { ctrl: true });
-    await setup.flush();
-    setup.mockInput.pressEnter();
-    await setup.flush();
-    for (let index = 0; index < 8; index += 1) setup.mockInput.pressArrow("down");
-    await setup.flush();
-    const frame = setup.captureCharFrame();
-    expect(frame).toContain("claude/opus-8 · Opus 8");
-    expect(frame).toContain("7–12 of 12");
-    expect(frame).not.toContain("claude/opus-0 · Opus 0");
-  });
-});
-
-describe("plan keyboard safety", () => {
-  test("typing prevents card focus and approval has a 400 ms guard", async () => {
-    const backend = new TestBackend();
-    backend.defer();
-    const { setup } = await renderApp(backend, "quiet", 140);
-    await setup.mockInput.typeText("add");
-    setup.mockInput.pressEnter();
-    await setup.flush();
-    await setup.mockInput.typeText("draft");
-    backend.finish(planReply);
-    await setup.waitForFrame((frame) => frame.includes("Test plan"));
-    expect(setup.captureCharFrame()).toContain("tab to answer");
-
-    setup.mockInput.pressEnter();
-    await setup.flush();
-    expect(setup.captureCharFrame()).toContain("Test plan");
-    setup.mockInput.pressTab();
-    setup.mockInput.pressEnter();
-    await setup.flush();
-    expect(setup.captureCharFrame()).toContain("Test plan");
-
-    await Bun.sleep(430);
-    setup.mockInput.pressEnter();
-    await setup.flush();
-    expect(setup.captureCharFrame()).toContain("This design demo does not execute tasks");
-    expect(setup.captureCharFrame()).not.toContain("Test plan");
-  });
-});
-
-describe("automatic approvals", () => {
-  test("requires opt-in and then approves plans automatically", async () => {
-    const backend = new TestBackend(planReply);
-    let ran = false;
-    backend.run = async (plan) => {
-      ran = true;
-      return plan.tasks.map((task) => ({ ...task, state: "done", attempt: 0 }));
-    };
-    const { setup } = await renderApp(backend, "quiet", 140);
-    setup.mockInput.pressKey("a", { ctrl: true });
-    await setup.waitForFrame((frame) => frame.includes("Enable automatic approvals?"));
-    await Bun.sleep(430);
-    setup.mockInput.pressEnter();
-    await setup.waitForFrame((frame) => frame.includes("AUTO"));
-    await setup.mockInput.typeText("add");
-    setup.mockInput.pressEnter();
-    await setup.waitForFrame((frame) => frame.includes("Plan approved: Test plan"));
-    expect(backend.automatic).toBe(true);
-    expect(ran).toBe(true);
-    expect(setup.captureCharFrame()).not.toContain("enter approve");
-  });
-  test("asks the lead to recover failures and stops retry loops", async () => {
-    const backend = new TestBackend(planReply);
-    backend.automatic = true;
-    backend.run = async (plan, onChange) => {
-      for (const attempt of [0, 1, 2]) {
-        onChange(plan.tasks.map((task) => ({
-          ...task,
-          state: "failed",
-          error: "QA failed again",
-          attempt,
-        })));
-      }
-      return plan.tasks.map((task) => ({ ...task, state: "failed", error: "QA failed again", attempt: 2 }));
-    };
-    const { setup } = await renderApp(backend, "quiet", 140);
-    await setup.mockInput.typeText("add");
-    setup.mockInput.pressEnter();
-    await Bun.sleep(100);
-    await setup.flush();
-    expect(backend.recovered).toEqual(["t1", "t1"]);
-    expect(backend.skipped).toEqual(["t1"]);
-    expect(setup.captureCharFrame()).toContain("auto recovery stopped after 2 attempts");
-  });
-});
-
-describe("usage limits", () => {
-  test("shows remaining quota and reset times for providers that report them", async () => {
-    const backend = new TestBackend();
-    backend.usage = async () => [
-      { provider: "claude", label: "Claude 5-hour limit", percentRemaining: 73, resetText: "resets in 42 min" },
-      { provider: "claude", label: "Claude weekly limit", percentRemaining: 91, resetText: "resets in 3 days" },
-      { provider: "codex", label: "5h limit", percentRemaining: 100, resetText: "resets in 2 hr" },
-      { provider: "antigravity", label: "Antigravity credits", remaining: 8250, limit: 10000, unit: "credits", resetsAt: new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString() },
-      { provider: "opencode", label: "OpenCode", error: "not reported" },
-    ];
-    const { setup } = await renderApp(backend, "quiet", 140);
-    await setup.waitForFrame((frame) => frame.includes("73% left"));
-    expect(setup.captureCharFrame()).toContain("83% left");
-    setup.mockInput.pressKey("u", { ctrl: true });
-    await setup.flush();
-    const frame = setup.captureCharFrame();
-    expect(frame).toContain("Usage limits");
-    expect(frame).toContain("Claude 5-hour limit");
-    expect(frame).toContain("Claude weekly limit");
-    expect(frame).toContain("91% left");
-    expect(frame).toContain("Codex · 5h limit");
-    expect(frame).toContain("Gemini · Antigravity credits");
-    expect(frame).toContain("8,250 credits remaining");
-    expect(frame).toContain("resets in 3 hr");
-    expect(frame).toContain("not reported");
-    setup.mockInput.pressEscape();
-    await Bun.sleep(50);
-    await setup.flush();
-    expect(setup.captureCharFrame()).toContain("What should we make together?");
-  });
-});
-
-describe("agent inspector", () => {
-  test("shows each agent's current task and streams its transcript", async () => {
-    const backend = new TestBackend(planReply);
-    backend.transcripts.builder = "Reading Player.cs";
-    let finishRun: () => void = () => undefined;
-    backend.run = (plan, onChange) => new Promise((resolve) => {
-      onChange(plan.tasks.map((task) => ({ ...task, state: "running", attempt: 0 })));
-      finishRun = () => {
-        const finished = plan.tasks.map((task) => ({ ...task, state: "done" as const, result: "Edit complete", attempt: 0 }));
-        onChange(finished);
-        resolve(finished);
-      };
-    });
-    const { setup } = await renderApp(backend, "quiet", 140, 34);
-    await setup.mockInput.typeText("add");
-    setup.mockInput.pressEnter();
-    await setup.waitForFrame((frame) => frame.includes("Test plan"));
-    await Bun.sleep(430);
-    setup.mockInput.pressEnter();
-    await setup.flush();
-    setup.mockInput.pressKey("o", { ctrl: true });
-    await setup.waitForFrame((frame) => frame.includes("Agents"));
-    setup.mockInput.pressArrow("down");
-    await setup.waitForFrame((frame) => frame.includes("Reading Player.cs"));
-    const running = setup.captureCharFrame();
-    expect(running).toContain("builder  ● running");
-    expect(running).toContain("t1 · Edit · running");
-    expect(running).toContain("codex · fake/codex · high");
-
-    backend.transcripts.builder += "\nRunning the player tests";
-    await Bun.sleep(400);
-    await setup.flush();
-    expect(setup.captureCharFrame()).toContain("Running the player tests");
-    finishRun();
-    await Bun.sleep(50);
-    await setup.flush();
-    expect(setup.captureCharFrame()).toContain("t1 · Edit · done");
-    setup.mockInput.pressEscape();
-    await Bun.sleep(50);
-    await setup.flush();
-    expect(setup.captureCharFrame()).toContain("What should we make together?");
-  });
-});
-
-describe("direct agent sessions", () => {
-  test("messages the selected agent from the inspector", async () => {
-    const backend = new TestBackend();
-    const { setup } = await renderApp(backend, "quiet", 140);
-    setup.mockInput.pressKey("o", { ctrl: true });
-    await setup.flush();
-    setup.mockInput.pressArrow("down");
-    await setup.flush();
-    setup.mockInput.pressTab();
-    await setup.mockInput.typeText("Check the physics boundaries");
-    setup.mockInput.pressEnter();
-    await Bun.sleep(60);
-    await setup.flush();
-    expect(backend.agentSent).toEqual([{ agent: "builder", message: "Check the physics boundaries" }]);
-    expect(setup.captureCharFrame()).toContain("builder reply: Check the physics boundaries");
-    expect(setup.captureCharFrame()).toContain("Message builder");
-  });
-});
-
-describe("team customization", () => {
-  test("adds and removes a custom agent", async () => {
-    const backend = new TestBackend();
-    const { setup } = await renderApp(backend, "quiet", 140);
-    setup.mockInput.pressKey("g", { ctrl: true });
-    await setup.flush();
-    setup.mockInput.pressKey("a");
-    await setup.flush();
-    expect(setup.captureCharFrame()).toContain("agent-7");
-    expect(setup.captureCharFrame()).toContain("Custom agent");
-    setup.mockInput.pressKey("r");
-    await setup.flush();
-    setup.mockInput.pressKey("r");
-    await setup.flush();
-    expect(setup.captureCharFrame()).toContain("agent-7 removed");
-  });
-
-  test("keeps Enter access toggles and inline edits on the team screen", async () => {
-    const { setup } = await renderApp(new TestBackend(), "quiet", 140);
-    setup.mockInput.pressKey("g", { ctrl: true });
-    await setup.flush();
-    setup.mockInput.pressEnter();
-    await setup.flush();
-    expect(setup.captureCharFrame()).toContain("a add   r remove");
-    setup.mockInput.pressKey("n");
-    await setup.mockInput.typeText("-custom");
-    setup.mockInput.pressEnter();
-    await setup.flush();
-    const frame = setup.captureCharFrame();
-    expect(frame).toContain("lead-custom");
-    expect(frame).toContain("a add   r remove");
-    expect(frame).not.toContain("What should we make together?");
-  });
-
-  test("returns to the previous screen after nested shortcuts", async () => {
-    const { setup } = await renderApp(new TestBackend(), "quiet", 140);
-    setup.mockInput.pressKey("g", { ctrl: true });
-    await setup.flush();
-    setup.mockInput.pressKey("m");
-    await setup.flush();
-    expect(setup.captureCharFrame()).toContain("Models");
-    setup.mockInput.pressEnter();
-    await setup.flush();
-    setup.mockInput.pressEnter();
-    await Bun.sleep(50);
-    await setup.flush();
-    expect(setup.captureCharFrame()).toContain("a add   r remove");
-    setup.mockInput.pressKey("u", { ctrl: true });
-    await setup.flush();
-    expect(setup.captureCharFrame()).toContain("Usage limits");
-    setup.mockInput.pressEscape();
-    await Bun.sleep(50);
-    await setup.flush();
-    expect(setup.captureCharFrame()).toContain("a add   r remove");
-    setup.mockInput.pressEscape();
-    await Bun.sleep(50);
-    await setup.flush();
-    expect(setup.captureCharFrame()).toContain("What should we make together?");
-  });
-
-  test("applies a lead-designed team for non-coding work", async () => {
-    const proposal = {
-      agents: [{
-        name: "writer",
-        purpose: "Writes and edits documentation",
-        provider: "claude",
-        model: "fake/claude",
-        effort: "high",
-        access: "read",
-        use: [],
-        instructions: "Create clear documentation for the requested audience.",
-      }],
-    };
-    const backend = new TestBackend(`I designed a documentation team.\n\n\`\`\`quietcrew-team\n${JSON.stringify(proposal)}\n\`\`\``);
-    const { setup } = await renderApp(backend, "quiet", 140);
-    setup.mockInput.pressKey("g", { ctrl: true });
-    await setup.flush();
-    setup.mockInput.pressKey("l");
-    await setup.waitForFrame((frame) => frame.includes("Apply the lead's team proposal?"));
-    expect(setup.captureCharFrame()).toContain("writer");
-    await Bun.sleep(430);
-    setup.mockInput.pressEnter();
-    await Bun.sleep(60);
-    await setup.flush();
-    const frame = setup.captureCharFrame();
-    expect(frame).toContain("a add   r remove");
-    expect(frame).toContain("writer");
-    expect(frame).toContain("Writes and edits documentation");
-    expect(frame).not.toContain("builder");
-  });
-});
-
-describe("team and connections", () => {
-  test("assigns a connection to the selected agent", async () => {
-    const { setup } = await renderApp(new TestBackend(), "quiet", 140);
-    setup.mockInput.pressKey("g", { ctrl: true });
-    await setup.flush();
-    expect(setup.captureCharFrame()).toContain("Team");
-    setup.mockInput.pressKey("t");
-    await setup.flush();
-    expect(setup.captureCharFrame()).toContain("Connections · lead");
-    setup.mockInput.pressKey(" ");
-    await setup.flush();
-    expect(setup.captureCharFrame()).toContain("+ docs");
-    setup.mockInput.pressEscape();
-    await Bun.sleep(50);
-    await setup.flush();
-    expect(setup.captureCharFrame()).toContain("Team");
-  });
-});
-
-describe("run lifecycle", () => {
-  test("does not rewrite team config on mount and stops an active run", async () => {
-    const backend = new TestBackend(planReply);
-    const { setup } = await renderApp(backend, "quiet", 140);
-    expect(backend.teamUpdates).toBe(0);
-    backend.run = (plan) => new Promise((resolve) => {
-      backend.cancel = async () => {
-        backend.cancelled = true;
-        resolve(plan.tasks.map((task) => ({ ...task, state: "stopped" as const, attempt: 0 })));
-      };
-    });
-    await setup.mockInput.typeText("add");
-    setup.mockInput.pressEnter();
-    await setup.waitForFrame((frame) => frame.includes("Test plan"));
-    await Bun.sleep(430);
-    setup.mockInput.pressEnter();
-    await setup.flush();
-    setup.mockInput.pressKey("x", { ctrl: true });
-    await setup.flush();
-    expect(backend.cancelled).toBe(true);
-  });
-});
-
-describe("permission cards", () => {
-  test("shows the full command and waits for explicit approval", async () => {
-    const backend = new TestBackend(planReply);
-    let responded = false;
-    const command = `bash -lc "echo ${"long-value-".repeat(20)}"`;
-    backend.run = async (plan) => {
-      const answer = new Promise<void>((resolve) => {
-        backend.permissionHandler?.({
-          id: "permission-1",
-          title: "builder requests a command",
-          command,
-          canRun: true,
-          respond: () => {
-            responded = true;
-            resolve();
-          },
-        });
-      });
-      await answer;
-      return plan.tasks.map((task) => ({ ...task, state: "done", attempt: 0 }));
-    };
-    backend.diff = async () => "diff --git a/file b/file";
-    const { setup } = await renderApp(backend, "quiet", 140);
-    await setup.mockInput.typeText("add");
-    setup.mockInput.pressEnter();
-    await setup.waitForFrame((frame) => frame.includes("Test plan"));
-    await Bun.sleep(430);
-    setup.mockInput.pressEnter();
-    await setup.waitForFrame((frame) => frame.includes("builder requests a command"));
-    expect(setup.captureCharFrame()).toContain("long-value-long-value-long-value");
-    expect(responded).toBe(false);
-    await Bun.sleep(430);
-    setup.mockInput.pressEnter();
-    await setup.waitForFrame((frame) => frame.includes("Diff review"));
-    expect(responded).toBe(true);
-  });
-});
-
-describe("untrusted output", () => {
-  test("agent escape and bidi sequences never reach the frame", async () => {
-    const backend = new TestBackend("safe \u001b[31mred\u001b[0m \u001b]52;c;Zml4ZWQ=\u0007 \u202Etext");
-    const { setup } = await renderApp(backend, "quiet", 100);
-    await setup.mockInput.typeText("hello");
-    setup.mockInput.pressEnter();
-    await setup.waitForFrame((frame) => frame.includes("safe red"));
-    const frame = setup.captureCharFrame();
-    expect(frame).toContain("safe red");
+  test("control characters from agents never reach the terminal", async () => {
+    const { backend, see } = await open();
+    backend.state.add("lead", "note", "safe\u001b]0;bad\u0007\u202Etext");
+    const frame = await see("safetext");
     expect(frame).not.toContain("\u001b");
-    expect(frame).not.toContain("\u202E");
-    expect(frame).not.toContain("Zml4ZWQ");
   });
+});
+
+describe("conversation", () => {
+  test("ctrl+j adds a line, enter sends, and the draft clears", async () => {
+    const { backend, input, settle } = await open();
+    await input.typeText("first");
+    input.pressKey("j", { ctrl: true });
+    await input.typeText("second");
+    await settle();
+    expect(backend.calls).toEqual([]);
+    input.pressEnter();
+    expect(await settle()).toContain("Tell lead what you want");
+    expect(backend.calls).toEqual(["send first\nsecond"]);
+  });
+
+  test("markdown is rendered and blocks meant for Quietcrew are hidden", async () => {
+    const { backend, see } = await open();
+    backend.state.stream("lead", "This is **bold** text\n\n```quietcrew-plan\n{\"secret\":1}\n```");
+    const frame = await see("This is bold text");
+    expect(frame).not.toContain("secret");
+  });
+
+  test("steps collapse into one row and ctrl+t opens them", async () => {
+    const { backend, input, see, settle } = await open();
+    for (const step of ["Read a", "Read b", "Edit c"]) backend.state.tool("lead", step, step, "done");
+    const frame = await see("Edit c  +2 earlier steps");
+    expect(frame).not.toContain("Read a");
+    input.pressKey("t", { ctrl: true });
+    expect(await settle()).toContain("Read a");
+  });
+
+  test("a task opens from the board, takes messages, and keeps drafts apart", async () => {
+    const backend = new TestBackend();
+    backend.task("t1", "running", { startedAt: Date.now() });
+    backend.state.add("t1", "agent", "Working on the jump");
+    const { input, see, settle } = await open(backend);
+    await input.typeText("for the lead");
+    input.pressTab();
+    await settle();
+    input.pressArrow("down");
+    await settle();
+    input.pressEnter();
+    await see("Working on the jump");
+    expect(await see("Message builder about t1")).not.toContain("for the lead");
+    await input.typeText("faster");
+    input.pressEnter();
+    await settle();
+    expect(backend.calls).toEqual(["message t1 faster"]);
+    input.pressKey("x", { ctrl: true });
+    await settle();
+    expect(backend.calls.at(-1)).toBe("stop t1");
+    input.pressEscape();
+    await see("for the lead");
+  });
+
+  test("a refused message keeps the draft", async () => {
+    const backend = new TestBackend();
+    backend.failure = "t1 is accepted";
+    const { input, see } = await open(backend);
+    await input.typeText("precious words");
+    input.pressEnter();
+    expect(await see("t1 is accepted")).toContain("precious words");
+  });
+
+  test("page up scrolls back while the composer stays", async () => {
+    const { backend, input, see, settle } = await open();
+    backend.state.add("lead", "you", "Tell me everything");
+    backend.state.add("lead", "note", Array.from({ length: 90 }, (_, index) => `line ${index}.`).join("\n"));
+    await see("line 89.");
+    for (let index = 0; index < 8; index += 1) input.pressKey("\u001b[5~");
+    const frame = await settle();
+    expect(frame).toContain("line 0.");
+    expect(frame).toContain("Tell lead what you want");
+  });
+
+  test("messages never move the screen away from what is open", async () => {
+    const backend = new TestBackend();
+    const { input, see, settle } = await open(backend);
+    input.pressKey("g", { ctrl: true });
+    await see("Builds");
+    backend.task("t1", "review");
+    backend.ask!(question().question);
+    expect(await settle()).toContain("Builds");
+  });
+});
+
+describe("approvals", () => {
+  test("enter answers only after a short pause", async () => {
+    const { backend, input, see, settle } = await open();
+    const { question: item, answers } = question();
+    backend.ask!(item);
+    await see("npm install");
+    input.pressEnter();
+    await settle();
+    expect(answers).toEqual([]);
+    await settle(400);
+    input.pressEnter();
+    await settle();
+    expect(answers).toEqual(["allow"]);
+  });
+
+  test("arrows choose, and a draft is never taken as an answer", async () => {
+    const { backend, input, see, settle } = await open();
+    const { question: item, answers } = question();
+    await input.typeText("hi");
+    await settle();
+    backend.ask!(item);
+    await see("clear draft first");
+    await settle(420);
+    input.pressEnter();
+    await settle();
+    expect(backend.calls).toEqual(["send hi"]);
+    expect(answers).toEqual([]);
+    await settle(420);
+    input.pressArrow("right");
+    input.pressArrow("right");
+    await settle();
+    input.pressEnter();
+    await settle();
+    expect(answers).toEqual(["deny"]);
+  });
+
+  test("auto mode asks before it turns on, and turns off at once", async () => {
+    const { backend, input, see, settle } = await open();
+    input.pressKey("a", { ctrl: true });
+    await see("Turn on auto mode?");
+    expect(backend.calls).toEqual([]);
+    await settle(420);
+    input.pressEnter();
+    await see("AUTO");
+    input.pressKey("a", { ctrl: true });
+    await see("Auto mode is off");
+    expect(backend.calls).toEqual(["auto true", "auto false"]);
+  });
+
+  test("a question disappears when its task stops", async () => {
+    const backend = new TestBackend();
+    backend.task("t1", "running");
+    const { see, settle } = await open(backend);
+    backend.ask!(question({ thread: "t1" }).question);
+    await see("npm install");
+    backend.task("t1", "stopped");
+    expect(await settle()).not.toContain("npm install");
+  });
+});
+
+describe("review", () => {
+  test("shows each file and accepts", async () => {
+    const backend = new TestBackend();
+    backend.task("t1", "review");
+    const { input, see, settle } = await open(backend);
+    input.pressKey("r", { ctrl: true });
+    const first = await see("const fresh = 2;");
+    expect(first).toContain("file 1 of 2");
+    expect(first).toContain("const old = 2;");
+    input.pressArrow("right");
+    await see("const second = 3;");
+    input.pressKey("a");
+    await see("accepted");
+    expect(await settle()).not.toContain("file 2 of 2");
+    expect(backend.calls).toEqual(["accept t1"]);
+  });
+
+  test("rejecting needs a second press", async () => {
+    const backend = new TestBackend();
+    backend.task("t1", "review");
+    const { input, see, settle } = await open(backend);
+    input.pressKey("r", { ctrl: true });
+    await see("const fresh");
+    input.pressKey("x");
+    await see("Press x again");
+    input.pressArrow("down");
+    await settle();
+    input.pressKey("x");
+    await see("Press x again");
+    expect(backend.calls).toEqual([]);
+    input.pressKey("x");
+    await settle();
+    expect(backend.calls).toEqual(["reject t1"]);
+  });
+
+  test("a failed accept stays open and says why", async () => {
+    const backend = new TestBackend();
+    backend.task("t1", "review");
+    backend.failure = "You have unstaged edits in one.ts";
+    const { input, see } = await open(backend);
+    input.pressKey("r", { ctrl: true });
+    await see("const fresh");
+    input.pressKey("a");
+    expect(await see("You have unstaged edits in one.ts")).toContain("const fresh");
+  });
+});
+
+test("a custom theme redraws when its file is saved", async () => {
+  const home = await mkdtemp(join(tmpdir(), "quietcrew-theme-"));
+  const before = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_CONFIG_HOME = home;
+  try {
+    await mkdir(join(home, "quietcrew/themes"), { recursive: true });
+    const file = join(home, "quietcrew/themes/mine.yaml");
+    await writeFile(file, 'text: "#ffffff"\nbackground: "#000000"\n');
+    const { see } = await open(new TestBackend(), { theme: "mine" });
+    await see("What should we make together?");
+    await writeFile(file, 'text: "#222222"\nbackground: "#000000"\n');
+    await see("contrast must be at least");
+  } finally {
+    if (before === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = before;
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+describe("settings", () => {
+  test("actions can be searched and run", async () => {
+    const { backend, input, see, settle } = await open();
+    input.pressKey("k", { ctrl: true });
+    await see("Auto mode: turn on");
+    await input.typeText("work night");
+    expect(await see("Start workflow nightly")).not.toContain("Auto mode: turn on");
+    input.pressEnter();
+    await settle();
+    expect(backend.calls).toEqual(["workflow nightly"]);
+  });
+
+  test("tab walks through every page", async () => {
+    const { input, see } = await open();
+    input.pressKey("g", { ctrl: true });
+    await see("Builds");
+    for (const text of ["‹ high ›", "Test docs", "nightly", "No earlier conversations", "60% left"]) {
+      input.pressTab();
+      await see(text);
+    }
+  });
+
+  test("a name is saved once, on enter, not on every key", async () => {
+    const { backend, input, see, settle } = await open();
+    input.pressKey("g", { ctrl: true });
+    await see("Builds");
+    input.pressArrow("down");
+    await settle();
+    input.pressEnter();
+    await see("can edit files");
+    input.pressEnter();
+    await settle();
+    await input.typeText("-two");
+    await settle();
+    expect(backend.calls).toEqual([]);
+    input.pressEnter();
+    await settle();
+    expect(backend.calls).toEqual(["updateTeam"]);
+    expect(backend.agents[1]).toMatchObject({ name: "builder-two", instructions: "Line one\nLine two" });
+  });
+
+  test("a model from another provider is found by name and chosen", async () => {
+    const { backend, input, see, settle } = await open();
+    input.pressKey("p", { ctrl: true });
+    await see("‹ high ›");
+    input.pressArrow("down");
+    await settle();
+    input.pressEnter();
+    await settle();
+    await input.typeText("neon");
+    await see("antigravity/gemini-4-neon");
+    input.pressEnter();
+    await settle();
+    expect(backend.agents[1]).toMatchObject({ provider: "antigravity", model: "gemini-4-neon", effort: "high" });
+    expect(backend.agents[0]!.provider).toBe("claude");
+  });
+
+  test("presets change only what they hold", async () => {
+    const backend = new TestBackend();
+    const { input, see, settle } = await open(backend);
+    input.pressKey("p", { ctrl: true });
+    await see("‹ high ›");
+    input.pressKey("p");
+    await see("No presets yet");
+    expect(backend.calls).toEqual([]);
+    backend.saved = { cheap: { builder: { provider: "codex", model: "astra", effort: "low" } } };
+    backend.state.touch();
+    await settle();
+    input.pressKey("p");
+    await see("Preset cheap");
+    await settle();
+    expect(backend.agents.map((agent) => agent.effort)).toEqual(["high", "low"]);
+  });
+
+  test("ctrl+o continues an earlier conversation and drops drafts for the old board", async () => {
+    const backend = new TestBackend();
+    backend.stored = [{ id: "r1", title: "fix the login test", cwd: "/p", mode: "worktree", tasks: [], status: "finished", createdAt: "2026-12-28T10:00:00Z" }];
+    backend.task("t1", "stopped");
+    const { input, see, settle } = await open(backend);
+    await see("Last time: fix the login test");
+    input.pressTab();
+    input.pressArrow("down");
+    await settle();
+    input.pressEnter();
+    await see("Message builder about t1");
+    await input.typeText("old draft");
+    input.pressKey("o", { ctrl: true });
+    await see("no tasks");
+    input.pressEnter();
+    await see("Continuing this conversation");
+    expect(backend.calls).toEqual(["restore r1"]);
+    input.pressTab();
+    input.pressArrow("down");
+    await settle();
+    input.pressEnter();
+    expect(await see("Message builder about t1")).not.toContain("old draft");
+  });
+
+  test("deleting old work needs a second press", async () => {
+    const backend = new TestBackend();
+    backend.stored = [{ id: "r1", cwd: "/p", mode: "worktree", tasks: [], status: "unfinished", createdAt: "2026-12-28T10:00:00Z" }];
+    const { input, see, settle } = await open(backend);
+    await see("1 earlier session has unfinished work");
+    input.pressKey("k", { ctrl: true });
+    await settle();
+    await input.typeText("history");
+    await see("Open History");
+    input.pressEnter();
+    await see("no tasks");
+    input.pressKey("x");
+    await see("Press x again");
+    expect(backend.calls).toEqual([]);
+    input.pressKey("x");
+    await settle();
+    expect(backend.calls).toEqual(["discard r1"]);
+  });
+});
+
+test("quitting while agents work needs a second press", async () => {
+  const backend = new TestBackend();
+  backend.task("t1", "running");
+  const { input, see, settle, exits } = await open(backend);
+  input.pressKey("c", { ctrl: true });
+  await see("Press ctrl+c again");
+  expect(exits()).toBe(0);
+  input.pressKey("c", { ctrl: true });
+  await settle();
+  expect(exits()).toBe(1);
+});
+
+test("diffs split per file, and long ones say what is hidden", () => {
+  expect(splitDiff(testDiff).map((file) => file.path)).toEqual(["one.ts", "two.ts"]);
+  const [long] = splitDiff(`diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -0,0 +1,3000 @@\n${"+line\n".repeat(3_000)}`);
+  expect(long!.hidden).toBe(1_004);
+  expect(long!.text).toContain("@@ -0,0 +1,1996 @@");
+  const [binary] = splitDiff("diff --git a/i.png b/i.png\nBinary files a/i.png and b/i.png differ\n");
+  expect(binary).toMatchObject({ path: "i.png", drawable: false });
+});
+
+test("only neighbouring steps are grouped", () => {
+  const entry = (id: number, kind: "tool" | "note") => ({ id, kind, text: String(id) });
+  expect(groupEntries([entry(1, "tool"), entry(2, "tool"), entry(3, "note"), entry(4, "tool")]).map((group) => Array.isArray(group) ? group.length : 0)).toEqual([2, 0, 1]);
 });

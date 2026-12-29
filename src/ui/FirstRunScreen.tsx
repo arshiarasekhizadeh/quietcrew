@@ -11,7 +11,7 @@ export function FirstRunScreen({ team, onConfirm, onCancel }: {
 }) {
   const theme = getTheme("quiet");
   useKeyboard((event) => {
-    if (matchesKey(event, keys.approve)) {
+    if (matchesKey(event, keys.enter)) {
       event.preventDefault();
       onConfirm();
     } else if (matchesKey(event, keys.back)) {

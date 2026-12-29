@@ -1,10 +1,19 @@
 import { describe, expect, test } from "bun:test";
+import { splitModelId } from "../../src/acp.ts";
 import {
   assertProviderAccess,
   codexConfig,
   normalizeUsage,
   versionAtLeast,
 } from "../../src/providers.ts";
+
+test("Antigravity names that carry an effort become a model and an effort", () => {
+  const models = ["gemini-4-neon", "claude-opus-5-5", "odd-high"];
+  expect(splitModelId("gemini-4-neon-xhigh", models)).toEqual({ model: "gemini-4-neon", effort: "xhigh" });
+  expect(splitModelId("claude-opus-5-5", models)).toEqual({ model: "claude-opus-5-5" });
+  expect(splitModelId("odd-high", models)).toEqual({ model: "odd-high" });
+  expect(splitModelId("gone-high", models)).toEqual({ model: "gone-high" });
+});
 
 describe("provider safety", () => {
   test("Antigravity is limited to read tasks unless explicitly allowed", () => {

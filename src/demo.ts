@@ -1,194 +1,100 @@
-import { AcpSession } from "./acp.ts";
-import { Scheduler, type ScheduledTask } from "./scheduler.ts";
-import type { AgentRole, Backend, ConnectionInfo, ModelCatalog, Plan, UsageLimit } from "./ui/types.ts";
-import { sanitizeText } from "./sanitize.ts";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseConfig, saveInitialConfig, type AgentConfig } from "./config.ts";
+import { LiveBackend, type LiveOptions } from "./live.ts";
+import type { ProviderCatalog, ProviderUsage } from "./providers.ts";
 
-export const demoModelCatalog: ModelCatalog = {
-  claude: [
-    { provider: "claude", id: "fake/claude", efforts: ["low", "high"] },
-    { provider: "claude", id: "fake/claude-review", efforts: ["low", "high"] },
-  ],
-  codex: [
-    { provider: "codex", id: "fake/codex", efforts: ["low", "medium", "high"] },
-    { provider: "codex", id: "fake/codex-fast", efforts: ["medium"] },
-  ],
-  antigravity: [
-    { provider: "antigravity", id: "fake/gemini", efforts: ["low", "high"] },
-  ],
-  opencode: [
-    { provider: "opencode", id: "fake/opencode", efforts: ["default"] },
-    { provider: "opencode", id: "fake/local", efforts: ["default"] },
-  ],
+export const demoCatalogs: Record<string, ProviderCatalog> = {
+  claude: { models: ["fake/claude", "fake/claude-review"], efforts: ["low", "high"] },
+  codex: { models: ["fake/codex", "fake/codex-fast"], efforts: ["low", "medium", "high"] },
+  antigravity: { models: ["fake/gemini"], efforts: ["low", "high"] },
+  opencode: { models: ["fake/opencode", "fake/local"], efforts: [] },
 };
 
-export const demoTeam: AgentRole[] = [
-  { name: "lead", purpose: "Coordinates the crew", provider: "claude", model: "fake/claude", effort: "high", access: "read", status: "idle" },
-  { name: "builder", purpose: "General code", provider: "codex", model: "fake/codex", effort: "high", access: "edit", status: "idle" },
-  { name: "gameplay", purpose: "Game code", provider: "codex", model: "fake/codex", effort: "high", access: "edit", status: "idle" },
-  { name: "artist", purpose: "Shaders and effects", provider: "antigravity", model: "fake/gemini", effort: "high", access: "read", status: "idle" },
-  { name: "reviewer", purpose: "Reviews the result", provider: "claude", model: "fake/claude-review", effort: "high", access: "read", status: "idle" },
-  { name: "scout", purpose: "Research", provider: "opencode", model: "fake/opencode", effort: "default", access: "read", status: "idle" },
+const demoAgents = [
+  ["lead", "Coordinates the crew", "claude", "fake/claude", "read"],
+  ["builder", "General code", "codex", "fake/codex", "edit"],
+  ["gameplay", "Game code", "codex", "fake/codex", "edit"],
+  ["reviewer", "Reviews the result", "claude", "fake/claude-review", "read"],
+  ["scout", "Research", "opencode", "fake/opencode", "read"],
+] as const;
+
+const demoUsage: ProviderUsage[] = [
+  { provider: "claude", label: "Claude demo quota", percentRemaining: 73, resetText: "resets in 42 min" },
+  { provider: "codex", label: "Codex demo quota", percentRemaining: 41, resetText: "resets tomorrow" },
+  { provider: "opencode", label: "OpenCode", error: "not reported" },
 ];
 
-export const demoPlan: Plan = {
-  title: "Double jump with landing dust",
-  tasks: [
-    { id: "t1", title: "Double jump", agent: "gameplay", mode: "edit", after: [], use: [], instructions: "Add a double jump." },
-    { id: "t2", title: "Landing dust", agent: "artist", mode: "read", after: ["t1"], use: [], instructions: "Describe the landing dust change." },
-    { id: "t3", title: "Review both", agent: "reviewer", mode: "read", after: ["t2"], use: [], instructions: "Review both changes." },
-  ],
-};
+const playerSource = `using UnityEngine;
 
-export function demoPlanBlock(): string {
-  return `Three tasks. Dust waits for the jump event.\n\n\`\`\`quietcrew-plan\n${JSON.stringify(demoPlan, null, 2)}\n\`\`\``;
+public class Player : MonoBehaviour
+{
+    void Update()
+    {
+        if (Input.GetButtonDown("Jump")) Jump();
+    }
+
+    void Jump()
+    {
+        GetComponent<Rigidbody>().linearVelocity = Vector3.up * 6f;
+    }
 }
+`;
 
-export class DemoBackend implements Backend {
-  private onChunk?: (text: string) => void;
-  private activeScheduler?: Scheduler;
-  private automatic = false;
-  private readonly transcripts = new Map<string, string>();
-
-  private constructor(
-    private readonly session: AcpSession,
-    private readonly cwd: string,
-    private readonly stderrPath: string,
-  ) {}
-
-  static async start(cwd: string, stderrPath: string): Promise<DemoBackend> {
-    const bun = Bun.which("bun");
-    if (!bun) throw new Error("Bun is required for the demo");
-    const fakeAgent = new URL("../test/fake-agent.ts", import.meta.url).pathname;
-    let backend: DemoBackend | undefined;
-    const session = await AcpSession.start({
-      command: [bun, fakeAgent],
-      cwd,
-      env: { QUIETCREW_FAKE_SCRIPT: "valid-plan" },
-      stderrPath,
-      onPermission: () => "deny",
-      onUpdate: ({ update }) => {
-        if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") {
-          backend?.onChunk?.(update.content.text);
-        }
-      },
-    });
-    await session.listOptions();
-    await session.newSession();
-    await session.configure({ mode: "default", model: "fake/claude", effort: "high" });
-    backend = new DemoBackend(session, cwd, stderrPath);
-    return backend;
-  }
-
-  async send(message: string, onChunk: (text: string) => void): Promise<string> {
-    let reply = "";
-    this.onChunk = (chunk: string) => {
-      reply += chunk;
-      this.appendTranscript("lead", chunk);
-      onChunk(chunk);
+/** The real engine with scripted agents, in a throwaway project and a throwaway home. Needs no accounts. */
+export async function startDemo(options: { pace?: number; /** "strict" ends the turn on a denial, as Codex does. */ ask?: boolean | "strict" } = {}): Promise<{ backend: LiveBackend; cwd: string; live: LiveOptions; close(): Promise<void> }> {
+  const root = await mkdtemp(join(tmpdir(), "quietcrew-demo-"));
+  const homes = ["XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME"] as const;
+  const original = homes.map((name) => process.env[name]);
+  // Every settings and run file goes below the throwaway folder, never into the user's own setup.
+  for (const name of homes) process.env[name] = join(root, name);
+  const restore = () => homes.forEach((name, index) => {
+    if (original[index] === undefined) delete process.env[name];
+    else process.env[name] = original[index];
+  });
+  try {
+    const cwd = join(root, "my-game");
+    await mkdir(cwd);
+    await writeFile(join(cwd, "Player.cs"), playerSource);
+    for (const args of [
+      ["init", "--quiet", "--initial-branch=main"], ["config", "user.name", "Demo"], ["config", "user.email", "demo@example.invalid"],
+      ["add", "-A"], ["-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "Start"],
+    ]) {
+      const result = Bun.spawnSync(["git", ...args], { cwd });
+      if (result.exitCode !== 0) throw new Error(`The demo needs git: ${result.stderr}`);
+    }
+    await saveInitialConfig(parseConfig("version: 1\n"), demoAgents.map(([name, about, provider, model, access]): AgentConfig => ({
+      name, about, provider, model, access, effort: demoCatalogs[provider]!.efforts!.at(-1), use: [], instructions: about, path: "", hash: "", project: false, warnings: [],
+    })));
+    const fakeAgent = fileURLToPath(new URL("../test/fake-agent.ts", import.meta.url));
+    const live: LiveOptions = {
+      catalogs: demoCatalogs,
+      usage: async () => demoUsage,
+      launch: (_agent, thread) => ({
+        command: [process.execPath, fakeAgent],
+        env: {
+          QUIETCREW_FAKE_SCRIPT: thread === "lead" ? "lead" : "worker",
+          QUIETCREW_FAKE_PACE: String(options.pace ?? 600),
+          ...(options.ask === false ? {} : { QUIETCREW_FAKE_ASK: String(options.ask ?? true) }),
+        },
+      }),
     };
-    try {
-      await this.session.prompt(message);
-      return reply;
-    } finally {
-      this.onChunk = undefined;
-    }
-  }
-
-  async sendToAgent(_agent: string, message: string, onChunk: (text: string) => void): Promise<string> {
-    return this.send(message, onChunk);
-  }
-
-  async cancel(): Promise<void> {
-    if (this.activeScheduler) this.activeScheduler.stop();
-    else await this.session.cancel();
-  }
-
-  async run(plan: Plan, onChange: (tasks: ScheduledTask[]) => void): Promise<ScheduledTask[]> {
-    const bun = Bun.which("bun");
-    if (!bun) throw new Error("Bun is required for the demo");
-    const fakeAgent = new URL("../test/fake-agent.ts", import.meta.url).pathname;
-    const scheduler = new Scheduler(plan, {
-      goal: plan.title,
-      agentInstructions: Object.fromEntries(demoTeam.map((agent) => [agent.name, agent.purpose])),
-      maxParallel: 3,
-      onChange,
-      run: async ({ task, prompt }) => {
-        this.appendTranscript(task.agent, `\n\n${task.id} · ${task.title}\n`);
-        const session = await AcpSession.start({
-          command: [bun, fakeAgent],
-          cwd: this.cwd,
-          env: { QUIETCREW_FAKE_SCRIPT: task.mode === "edit" ? "edit" : "normal" },
-          stderrPath: this.stderrPath,
-          onPermission: () => "deny",
-        });
-        try {
-          await session.newSession();
-          await session.configure({ mode: "default", model: "fake/claude", effort: "high" });
-          let result = "";
-          await session.prompt(prompt);
-          const output = result || `${task.title} completed by the fake agent.`;
-          this.appendTranscript(task.agent, output);
-          return output;
-        } finally {
-          await session.dispose();
-        }
+    const backend = await LiveBackend.start(cwd, live);
+    return {
+      backend,
+      cwd,
+      live,
+      close: async () => {
+        await backend.dispose();
+        restore();
+        await rm(root, { recursive: true, force: true });
       },
-    });
-    this.activeScheduler = scheduler;
-    try {
-      await scheduler.start();
-      return scheduler.snapshot();
-    } finally {
-      this.activeScheduler = undefined;
-    }
+    };
+  } catch (error) {
+    restore();
+    await rm(root, { recursive: true, force: true });
+    throw error;
   }
-
-  async models(): Promise<ModelCatalog> {
-    return demoModelCatalog;
-  }
-
-  autoMode(): boolean {
-    return this.automatic;
-  }
-
-  async setAutoMode(enabled: boolean): Promise<void> {
-    this.automatic = enabled;
-  }
-
-  agentTranscript(agent: string): string {
-    return this.transcripts.get(agent) ?? "";
-  }
-
-  private appendTranscript(agent: string, text: string): void {
-    const combined = `${this.transcripts.get(agent) ?? ""}${text}`;
-    this.transcripts.set(agent, combined.slice(-100_000));
-  }
-
-  async connections(): Promise<ConnectionInfo[]> {
-    return [
-      { name: "docs", about: "Demo documentation MCP server", kind: "mcp" },
-      { name: "build", about: "Demo build script", kind: "script" },
-    ];
-  }
-
-  async importConnections(): Promise<ConnectionInfo[]> {
-    return [{ name: "imported-docs", about: "Credential-free imported demo server", kind: "mcp", warning: "Review before enabling" }];
-  }
-
-  async usage(): Promise<UsageLimit[]> {
-    return [
-      { provider: "claude", label: "Claude demo quota", percentRemaining: 73, remaining: 73, limit: 100, unit: "%", resetText: "resets in 42 min" },
-      { provider: "codex", label: "Codex demo quota", percentRemaining: 41, remaining: 41, limit: 100, unit: "%", resetText: "resets tomorrow" },
-      { provider: "antigravity", label: "Antigravity demo credits", remaining: 8250, limit: 10000, unit: "credits", resetText: "resets in 3 days" },
-      { provider: "opencode", label: "OpenCode", error: "not reported" },
-    ];
-  }
-
-  async dispose(): Promise<void> {
-    await this.session.dispose();
-  }
-}
-
-export function cleanDemoText(text: string): string {
-  return sanitizeText(text);
 }

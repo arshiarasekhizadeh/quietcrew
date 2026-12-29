@@ -1,13 +1,5 @@
 import type { UsageLimit } from "./types.ts";
 
-export type RecoveryAction = "fallback" | "retry" | "skip" | "stop";
-
-export function limitRecoveryAction(hasFallback: boolean, choice: "allow" | "run" | "deny"): RecoveryAction {
-  if (choice === "allow") return hasFallback ? "fallback" : "retry";
-  if (choice === "run") return hasFallback ? "retry" : "skip";
-  return hasFallback ? "skip" : "stop";
-}
-
 export function compactUsage(usage: UsageLimit): string {
   const percent = percentRemaining(usage);
   const amount = percent !== undefined

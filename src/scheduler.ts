@@ -1,265 +1,190 @@
-import type { ApprovedPlan, PlannedTask } from "./plan.ts";
-import { taskPrompt } from "./plan.ts";
-import { WorkspaceConflictError } from "./workspace.ts";
+import type { PlannedTask } from "./plan.ts";
 
 export type TaskState =
   | "waiting"
+  | "blocked"
   | "running"
+  | "review"
+  | "accepted"
   | "done"
   | "failed"
+  | "limit"
   | "stopped"
-  | "conflict"
-  | "needs-you"
-  | "blocked"
-  | "skipped";
+  | "rejected";
 
-export type ScheduledTask = PlannedTask & {
+export type Changes = { files: number; added: number; removed: number };
+export type CrewTask = PlannedTask & {
   state: TaskState;
   result?: string;
   error?: string;
-  reason?: "permission" | "limit" | "continue";
-  attempt: number;
+  changes?: Changes;
+  startedAt?: number;
+  finishedAt?: number;
 };
-
-export type TaskRun = {
-  task: ScheduledTask;
-  prompt: string;
-  signal: AbortSignal;
-  previous: Array<{ id: string; text?: string; skipped?: boolean }>;
-  attempt: number;
-};
+export type TaskOutcome = { state: "review" | "done"; result: string; changes?: Changes };
 
 export type SchedulerOptions = {
-  goal: string;
-  agentInstructions: Record<string, string>;
-  fallbacks?: Record<string, string>;
   maxParallel?: number;
-  exclusiveWrites?: boolean;
-  holdForRecovery?: boolean;
-  run: (run: TaskRun) => Promise<string>;
-  savePartial?: (task: ScheduledTask) => Promise<void>;
-  onChange?: (tasks: ScheduledTask[]) => void;
+  /** Shared folders allow one writer and no readers beside it. */
+  exclusiveWrites?: () => boolean;
+  run: (task: CrewTask, signal: AbortSignal) => Promise<TaskOutcome>;
+  /** Ends the current agent turn so a new message can be delivered. */
+  interrupt?: (task: CrewTask) => void;
+  onChange?: () => void;
+  onSettled?: (task: CrewTask) => void;
 };
 
 export class LimitReachedError extends Error {}
 
+const finished: TaskState[] = ["accepted", "rejected"];
+
 export class Scheduler {
-  readonly tasks: ScheduledTask[];
-  private readonly options: SchedulerOptions;
+  readonly tasks: CrewTask[] = [];
   private readonly controllers = new Map<string, AbortController>();
-  private running = false;
-  private idleResolvers: Array<() => void> = [];
+  private readonly inbox = new Map<string, string[]>();
+  private nextId = 1;
 
-  constructor(plan: ApprovedPlan, options: SchedulerOptions) {
-    this.tasks = plan.tasks.map((task) => ({ ...task, state: "waiting", attempt: 0 }));
-    this.options = options;
-  }
+  constructor(private readonly options: SchedulerOptions) {}
 
-  async start(): Promise<void> {
-    this.running = true;
+  /** Adds tasks to the live board. Ids already in use are renumbered, together with the links between the new tasks. */
+  add(planned: Array<PlannedTask & Partial<CrewTask>>): CrewTask[] {
+    const used = new Set(this.tasks.map((task) => task.id));
+    const reserved = new Set(planned.map((task) => task.id));
+    const ids = new Map(planned.map((task) => {
+      if (!used.has(task.id)) return [task.id, task.id];
+      while (used.has(`t${this.nextId}`) || reserved.has(`t${this.nextId}`)) this.nextId += 1;
+      return [task.id, `t${this.nextId++}`];
+    }));
+    const added = planned.map((task): CrewTask => ({
+      state: "waiting",
+      ...task,
+      id: ids.get(task.id)!,
+      after: task.after.map((id) => ids.get(id) ?? id),
+    }));
+    this.tasks.push(...added);
     this.tick();
-    await this.waitForIdle();
+    return added;
   }
 
-  snapshot(): ScheduledTask[] {
-    return this.tasks.map((task) => ({ ...task, after: [...task.after], use: [...task.use] }));
+  /** Empties the board. Only for when nothing is running. */
+  clear(): void {
+    this.tasks.length = 0;
+    this.inbox.clear();
+    this.nextId = 1;
   }
 
-  retry(id: string): void {
-    const task = this.task(id);
-    task.state = "waiting";
-    task.error = undefined;
-    task.reason = undefined;
-    task.attempt += 1;
-    for (const dependent of this.tasks) {
-      if (dependent.state === "blocked" && this.dependsOn(dependent.id, id)) {
-        dependent.state = "waiting";
-      }
-    }
-    this.tick();
-  }
-
-  changeAgent(id: string, agent: string, instructions?: string): void {
-    const task = this.task(id);
-    task.agent = agent;
-    if (instructions !== undefined) this.options.agentInstructions[agent] = instructions;
-    this.retry(id);
-  }
-
-  skip(id: string): void {
-    const task = this.task(id);
-    this.controllers.get(id)?.abort();
-    task.state = "skipped";
-    task.error = undefined;
-    task.reason = undefined;
-    for (const dependent of this.tasks) {
-      if (dependent.state === "blocked" && this.dependsOn(dependent.id, id)) {
-        dependent.state = "waiting";
-      }
-    }
-    this.tick();
-  }
-
-  stop(id?: string): void {
-    for (const task of this.tasks) {
-      if (id && task.id !== id) continue;
-      if (["waiting", "running", "needs-you", "blocked", "failed", "conflict"].includes(task.state)) {
-        task.state = "stopped";
-        this.controllers.get(task.id)?.abort();
-      }
-    }
-    this.tick();
-  }
-
-  needsYou(id: string, reason: "permission" | "limit" | "continue", message?: string): void {
-    const task = this.task(id);
-    if (task.state !== "running") return;
-    task.state = "needs-you";
-    task.reason = reason;
-    task.error = message;
-    this.emit();
-  }
-
-  resume(id: string): void {
-    const task = this.task(id);
-    if (task.state !== "needs-you") return;
-    task.state = "waiting";
-    task.reason = undefined;
-    task.error = undefined;
-    this.tick();
-  }
-
-  async fallback(id: string): Promise<void> {
-    const task = this.task(id);
-    if (task.state !== "needs-you" || task.reason !== "limit") {
-      throw new Error("Fallback is only available after a limit is reached");
-    }
-    const agent = this.options.fallbacks?.[task.agent];
-    if (!agent) throw new Error(`No fallback is registered for ${task.agent}`);
-    await this.options.savePartial?.(task);
-    task.agent = agent;
-    task.model = undefined;
-    task.effort = undefined;
-    task.attempt += 1;
-    task.state = "waiting";
-    task.reason = undefined;
-    task.error = undefined;
-    this.tick();
-  }
-
-  async waitForIdle(): Promise<void> {
-    if (this.isIdle()) return;
-    await new Promise<void>((resolve) => this.idleResolvers.push(resolve));
-  }
-
-  fallbackFor(id: string): string | undefined {
-    const task = this.task(id);
-    return this.options.fallbacks?.[task.agent];
-  }
-
-  private tick(): void {
-    if (!this.running) return;
-    this.propagateBlocked();
-    let started = true;
-    while (started) {
-      started = false;
-      for (const task of this.tasks) {
-        if (!this.canStart(task)) continue;
-        this.startTask(task);
-        started = true;
-      }
-    }
-    this.emit();
-    if (this.isIdle()) {
-      for (const resolve of this.idleResolvers.splice(0)) resolve();
-    }
-  }
-
-  private isIdle(): boolean {
-    if (this.controllers.size > 0) return false;
-    return this.tasks.every((task) => {
-      if (["waiting", "running", "needs-you"].includes(task.state)) return false;
-      if (this.options.holdForRecovery && ["failed", "conflict"].includes(task.state)) return false;
-      return true;
-    });
-  }
-
-  private canStart(task: ScheduledTask): boolean {
-    if (task.state !== "waiting") return false;
-    if (!task.after.every((id) => {
-      const state = this.task(id).state;
-      return state === "done" || state === "skipped";
-    })) return false;
-    const active = this.tasks.filter((candidate) => ["running", "needs-you"].includes(candidate.state));
-    if (active.length >= (this.options.maxParallel ?? 3)) return false;
-    if (this.options.exclusiveWrites) {
-      const editing = active.some((candidate) => candidate.mode === "edit");
-      if (editing) return false;
-      if (task.mode === "edit" && active.length > 0) return false;
-    }
-    return true;
-  }
-
-  private startTask(task: ScheduledTask): void {
-    task.state = "running";
-    task.error = undefined;
-    const controller = new AbortController();
-    this.controllers.set(task.id, controller);
-    const previous = task.after.map((id) => {
-      const dependency = this.task(id);
-      return { id, text: dependency.result, skipped: dependency.state === "skipped" };
-    });
-    const instructions = this.options.agentInstructions[task.agent] ?? "";
-    const prompt = taskPrompt(task, instructions, this.options.goal, previous);
-    void this.options.run({ task, prompt, signal: controller.signal, previous, attempt: task.attempt })
-      .then((result) => {
-        if (task.state !== "running") return;
-        task.result = result;
-        task.state = "done";
-      })
-      .catch((error: unknown) => {
-        if (task.state !== "running") return;
-        if (error instanceof LimitReachedError) {
-          task.state = "needs-you";
-          task.reason = "limit";
-        } else if (controller.signal.aborted) {
-          task.state = "stopped";
-        } else if (error instanceof WorkspaceConflictError) {
-          task.state = "conflict";
-          task.error = `Unresolved conflicts: ${error.files.join(", ")}`;
-        } else {
-          task.state = "failed";
-        }
-        task.error = error instanceof Error ? error.message : String(error);
-      })
-      .finally(() => {
-        this.controllers.delete(task.id);
-        this.tick();
-      });
-  }
-
-  private propagateBlocked(): void {
-    for (const task of this.tasks) {
-      if (task.state !== "waiting") continue;
-      if (task.after.some((id) => ["failed", "stopped", "conflict", "blocked"].includes(this.task(id).state))) {
-        task.state = "blocked";
-      }
-    }
-  }
-
-  private dependsOn(id: string, ancestor: string): boolean {
-    const task = this.task(id);
-    if (task.after.includes(ancestor)) return true;
-    return task.after.some((parent) => this.dependsOn(parent, ancestor));
-  }
-
-  private task(id: string): ScheduledTask {
+  get(id: string): CrewTask {
     const task = this.tasks.find((candidate) => candidate.id === id);
     if (!task) throw new Error(`Unknown task ${id}`);
     return task;
   }
 
-  private emit(): void {
-    this.options.onChange?.(this.snapshot());
+  /** Delivers text to an agent: now if it is working, otherwise by waking the task up again. */
+  message(id: string, text: string): void {
+    const task = this.get(id);
+    if (finished.includes(task.state)) throw new Error(`${id} is ${task.state}. Ask the lead, or type @${task.agent} to start a new task.`);
+    this.inbox.set(id, [...this.inbox.get(id) ?? [], text]);
+    if (task.state === "running") this.options.interrupt?.(task);
+    else if (!["waiting", "blocked"].includes(task.state)) this.queue(task);
+  }
+
+  takeMessages(id: string): string[] {
+    const messages = this.inbox.get(id) ?? [];
+    this.inbox.delete(id);
+    return messages;
+  }
+
+  /** Runs a failed or stopped task again; a blocked task starts without the results it was waiting for. */
+  retry(id: string): void {
+    const task = this.get(id);
+    if (!["failed", "limit", "stopped", "blocked"].includes(task.state)) throw new Error(`${id} is ${task.state}`);
+    task.after = task.after.filter((dependency) => this.satisfied(task, dependency));
+    this.queue(task);
+  }
+
+  stop(id?: string): void {
+    for (const task of this.tasks) {
+      if (id && task.id !== id) continue;
+      if (!["waiting", "blocked", "running"].includes(task.state)) continue;
+      task.state = "stopped";
+      task.finishedAt = Date.now();
+      this.controllers.get(task.id)?.abort();
+    }
+    this.tick();
+  }
+
+  /** Records the user's decision on a reviewed task. */
+  settle(id: string, state: "accepted" | "rejected"): void {
+    this.get(id).state = state;
+    this.inbox.delete(id);
+    this.tick();
+  }
+
+  /** Waits until aborted agent turns have really ended. */
+  async drained(): Promise<void> {
+    while (this.controllers.size) await Bun.sleep(10);
+  }
+
+  private queue(task: CrewTask): void {
+    task.state = "waiting";
+    task.error = undefined;
+    this.tick();
+  }
+
+  private satisfied(task: CrewTask, dependency: string): boolean {
+    const state = this.tasks.find((candidate) => candidate.id === dependency)?.state;
+    return state === "done" || state === "accepted" || (state === "review" && task.mode === "read");
+  }
+
+  private tick(): void {
+    for (const task of this.tasks) {
+      if (task.state !== "waiting" && task.state !== "blocked") continue;
+      const stuck = task.after.some((id) => {
+        const state = this.tasks.find((candidate) => candidate.id === id)?.state;
+        return !state || ["failed", "limit", "stopped", "rejected", "blocked"].includes(state);
+      });
+      task.state = stuck ? "blocked" : "waiting";
+    }
+    for (const task of this.tasks) if (this.canStart(task)) this.startTask(task);
+    this.options.onChange?.();
+  }
+
+  private canStart(task: CrewTask): boolean {
+    // A stopped turn may still be winding down; never run the same task twice.
+    if (task.state !== "waiting" || this.controllers.has(task.id)) return false;
+    if (!task.after.every((id) => this.satisfied(task, id))) return false;
+    const active = this.tasks.filter((candidate) => this.controllers.has(candidate.id));
+    if (active.length >= (this.options.maxParallel ?? 3)) return false;
+    if (this.options.exclusiveWrites?.()) {
+      if (active.some((candidate) => candidate.mode === "edit")) return false;
+      if (task.mode === "edit" && active.length > 0) return false;
+    }
+    return true;
+  }
+
+  private startTask(task: CrewTask): void {
+    const controller = new AbortController();
+    this.controllers.set(task.id, controller);
+    task.state = "running";
+    task.startedAt = Date.now();
+    task.finishedAt = undefined;
+    void this.options.run(task, controller.signal)
+      .then((outcome) => {
+        if (task.state !== "running") return;
+        Object.assign(task, outcome);
+      })
+      .catch((error: unknown) => {
+        if (task.state !== "running") return;
+        task.state = error instanceof LimitReachedError ? "limit" : "failed";
+        task.error = error instanceof Error ? error.message : String(error);
+      })
+      .finally(() => {
+        this.controllers.delete(task.id);
+        task.finishedAt = Date.now();
+        // A message that arrived while the turn was closing still has to be answered.
+        if (this.inbox.has(task.id) && ["review", "done"].includes(task.state)) task.state = "waiting";
+        this.tick();
+        if (!["waiting", "running"].includes(task.state)) this.options.onSettled?.(task);
+      });
   }
 }

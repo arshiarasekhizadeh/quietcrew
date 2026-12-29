@@ -1,115 +1,88 @@
-import { demoModelCatalog } from "../../src/demo.ts";
-import type { Backend, ConnectionInfo, ModelCatalog, PermissionPresentation, UsageLimit } from "../../src/ui/types.ts";
+import type { CrewTask } from "../../src/scheduler.ts";
+import { CrewState } from "../../src/state.ts";
+import type { StoredRun } from "../../src/store.ts";
+import type { AgentRole, Backend, Presets, Question } from "../../src/ui/types.ts";
 
+export const testDiff = `diff --git a/one.ts b/one.ts
+index 1111111..2222222 100644
+--- a/one.ts
++++ b/one.ts
+@@ -1,2 +1,2 @@
+ const keep = 1;
+-const old = 2;
++const fresh = 2;
+diff --git a/two.ts b/two.ts
+new file mode 100644
+index 0000000..3333333
+--- /dev/null
++++ b/two.ts
+@@ -0,0 +1 @@
++const second = 3;
+`;
+
+/** Records what the UI asks for. Nothing here starts a process. */
 export class TestBackend implements Backend {
-  reply = "Hello from the fake agent.";
-  sent: string[] = [];
-  cancelled = false;
-  disposed = false;
-  usage?: () => Promise<UsageLimit[]>;
-  run?: Backend["run"];
-  diff?: Backend["diff"];
-  apply?: Backend["apply"];
-  discard?: Backend["discard"];
-  summarize?: Backend["summarize"];
-  permissionHandler?: (request: PermissionPresentation) => void;
-  teamUpdates = 0;
-  transcripts: Record<string, string> = {};
-  agentSent: Array<{ agent: string; message: string }> = [];
-  recovered: string[] = [];
-  skipped: string[] = [];
+  readonly state = new CrewState();
+  calls: string[] = [];
+  board: CrewTask[] = [];
+  busy = false;
   automatic = false;
-  private waiting?: { resolve(value: string): void };
+  saved: Presets = {};
+  stored: StoredRun[] = [];
+  ask?: (question: Question) => void;
+  failure?: string;
+  agents: AgentRole[] = [
+    { name: "lead", purpose: "Coordinates", provider: "claude", model: "opus", effort: "high", access: "read", use: [] },
+    { name: "builder", purpose: "Builds", provider: "codex", model: "astra", effort: "high", access: "edit", use: [], instructions: "Line one\nLine two" },
+  ];
 
-  constructor(reply?: string) {
-    if (reply) this.reply = reply;
+  task(id: string, state: CrewTask["state"], extra: Partial<CrewTask> = {}): void {
+    this.board = [...this.board.filter((task) => task.id !== id), {
+      id, state, title: `Title ${id}`, agent: "builder", mode: "edit", after: [], use: [], instructions: "Do it",
+      changes: state === "review" ? { files: 2, added: 2, removed: 1 } : undefined, ...extra,
+    }];
+    this.state.touch();
   }
 
-  defer(): void {
-    this.waiting = {
-      resolve: (value) => {
-        this.reply = value;
-        this.waiting = undefined;
-      },
-    };
+  private record(call: string): void {
+    this.calls.push(call);
+    if (this.failure) throw new Error(this.failure);
+    this.state.touch();
   }
 
-  finish(value: string): void {
-    this.waiting?.resolve(value);
-  }
-
-  async send(message: string, onChunk: (text: string) => void): Promise<string> {
-    this.sent.push(message);
-    const deferred = this.waiting;
-    if (deferred) {
-      await new Promise<void>((resolve) => {
-        const original = deferred.resolve;
-        deferred.resolve = (value) => {
-          original(value);
-          resolve();
-        };
-      });
-    }
-    onChunk(this.reply);
-    return this.reply;
-  }
-
-  async cancel(): Promise<void> {
-    this.cancelled = true;
-  }
-
-  async models(): Promise<ModelCatalog> {
-    return demoModelCatalog;
-  }
-
-  agentTranscript(agent: string): string {
-    return this.transcripts[agent] ?? "";
-  }
-
-  async sendToAgent(agent: string, message: string, onChunk: (text: string) => void): Promise<string> {
-    this.agentSent.push({ agent, message });
-    const reply = `${agent} reply: ${message}`;
-    this.transcripts[agent] = `${this.transcripts[agent] ?? ""}${reply}`;
-    onChunk(reply);
-    return reply;
-  }
-
-  async recover(taskId: string): Promise<void> {
-    this.recovered.push(taskId);
-  }
-
-  async skip(taskId: string): Promise<void> {
-    this.skipped.push(taskId);
-  }
-
-  async updateTeam(): Promise<void> {
-    this.teamUpdates += 1;
-  }
-
-  autoMode(): boolean {
-    return this.automatic;
-  }
-
-  async setAutoMode(enabled: boolean): Promise<void> {
-    this.automatic = enabled;
-  }
-
-  setPermissionHandler(handler: (request: PermissionPresentation) => void): void {
-    this.permissionHandler = handler;
-  }
-
-  async connections(): Promise<ConnectionInfo[]> {
-    return [{ name: "docs", about: "Test docs", kind: "mcp" }];
-  }
-
-  async dispose(): Promise<void> {
-    this.disposed = true;
-  }
+  tasks = () => this.board;
+  leadName = () => "lead";
+  leadBusy = () => this.busy;
+  queued = () => 0;
+  send(text: string) { this.record(`send ${text}`); this.state.add("lead", "you", text); }
+  message(task: string, text: string) { this.record(`message ${task} ${text}`); }
+  async stop(task?: string) { this.record(`stop ${task ?? "lead"}`); }
+  retry(task: string) { this.record(`retry ${task}`); }
+  async diff() { return testDiff; }
+  async accept(task: string) { this.record(`accept ${task}`); this.task(task, "accepted"); }
+  async reject(task: string) { this.record(`reject ${task}`); this.task(task, "rejected"); }
+  onQuestion(handler: (question: Question) => void) { this.ask = handler; }
+  team = () => this.agents;
+  async updateTeam(team: AgentRole[]) { this.record("updateTeam"); this.agents = team; }
+  models = () => ({
+    claude: [{ provider: "claude", id: "opus", label: "Opus", efforts: ["low", "high"] }],
+    codex: [{ provider: "codex", id: "astra", label: "Astra", efforts: ["low", "high"] }],
+    antigravity: [{ provider: "antigravity", id: "gemini-4-neon", label: "Gemini Neon", efforts: ["low", "high"] }],
+  });
+  presets = () => this.saved;
+  async savePreset(name: string) { this.record(`savePreset ${name}`); }
+  async setTheme(theme: string) { this.record(`theme ${theme}`); }
+  autoMode = () => this.automatic;
+  async setAutoMode(enabled: boolean) { this.automatic = enabled; this.record(`auto ${enabled}`); }
+  async usage() { return [{ provider: "claude", label: "Week", percentRemaining: 60 }]; }
+  async branch() { return "main"; }
+  connections = () => [{ name: "docs", about: "Test docs", kind: "mcp" as const }];
+  async importConnections() { this.record("import"); return "1 imported"; }
+  async runs() { return this.stored; }
+  async restoreRun(run: StoredRun) { this.record(`restore ${run.id}`); }
+  async discardRun(run: StoredRun) { this.record(`discard ${run.id}`); this.stored = []; }
+  async workflows() { return ["nightly"]; }
+  async saveWorkflow() { this.record("saveWorkflow"); return "saved"; }
+  async startWorkflow(name: string) { this.record(`workflow ${name}`); }
+  async dispose() {}
 }
-
-export const planReply = `Three tasks.\n\n\`\`\`quietcrew-plan\n${JSON.stringify({
-  title: "Test plan",
-  tasks: [
-    { id: "t1", title: "Edit", agent: "builder", mode: "edit", after: [], use: [], instructions: "Edit." },
-  ],
-})}\n\`\`\``;

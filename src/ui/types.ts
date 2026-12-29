@@ -1,9 +1,9 @@
-import type { ScheduledTask } from "../scheduler.ts";
 import type { ProviderUsage } from "../providers.ts";
+import type { CrewTask } from "../scheduler.ts";
+import type { CrewState } from "../state.ts";
 import type { StoredRun } from "../store.ts";
-import type { AgentConfig } from "../config.ts";
 
-export type AgentStatus = "idle" | "running" | "waiting" | "done" | "needs you" | "stopped";
+export type { ApprovedPlan as Plan } from "../plan.ts";
 
 export type AgentRole = {
   name: string;
@@ -12,34 +12,9 @@ export type AgentRole = {
   model?: string;
   effort?: string;
   access: "read" | "edit";
-  status: AgentStatus;
-  activity?: string;
   instructions?: string;
   fallback?: string;
   use?: string[];
-};
-
-export type PlanTask = {
-  id: string;
-  title: string;
-  agent: string;
-  mode: "read" | "edit";
-  after: string[];
-  use: string[];
-  instructions: string;
-  model?: string;
-  effort?: string;
-};
-
-export type Plan = {
-  title: string;
-  tasks: PlanTask[];
-};
-
-export type ChatItem = {
-  id: number;
-  author: "you" | "lead" | "quietcrew";
-  text: string;
 };
 
 export type ModelChoice = {
@@ -51,64 +26,69 @@ export type ModelChoice = {
 
 export type ModelCatalog = Record<string, ModelChoice[]>;
 
+/** Saved models per agent name. */
+export type Presets = Record<string, Record<string, Pick<AgentRole, "provider" | "model" | "effort">>>;
+
 export type UsageLimit = ProviderUsage;
 
 export type ConnectionInfo = {
   name: string;
   about: string;
   kind: "mcp" | "script";
-  warning?: string;
 };
 
-export type PermissionPresentation = {
+/** Something only the user can decide. */
+export type Question = {
   id: string;
+  /** The task that is asking, or "lead". */
+  thread?: string;
   title: string;
-  command: string;
-  canRun: boolean;
-  respond(choice: "allow" | "run" | "deny"): void;
+  body: string;
+  /** Offers "allow for this session". */
+  remember?: boolean;
+  respond(answer: "allow" | "always" | "deny"): void;
 };
 
 export type Backend = {
-  send(message: string, onChunk: (text: string) => void): Promise<string>;
-  cancel(): Promise<void>;
-  models(): Promise<ModelCatalog>;
-  team?(): AgentRole[];
-  projectApprovals?(): AgentConfig[];
-  approveProject?(agent: AgentConfig): Promise<void>;
-  updateTeam?(team: AgentRole[]): Promise<void>;
-  setTheme?(theme: string): Promise<void>;
-  autoMode?(): boolean;
-  setAutoMode?(enabled: boolean): Promise<void>;
-  setPermissionHandler?(handler: (request: PermissionPresentation) => void): void;
-  setEventHandler?(handler: (text: string) => void): void;
-  usage?(): Promise<UsageLimit[]>;
-  agentTranscript?(agent: string): string;
-  sendToAgent?(agent: string, message: string, onChunk: (text: string) => void): Promise<string>;
-  recover?(taskId: string): Promise<void>;
-  connections?(): Promise<ConnectionInfo[]>;
-  importConnections?(): Promise<ConnectionInfo[]>;
-  run?(plan: Plan, onChange: (tasks: ScheduledTask[]) => void, continueDirty?: boolean): Promise<ScheduledTask[]>;
-  summarize?(): Promise<string>;
-  canFallback?(taskId: string): boolean;
-  fallback?(taskId: string): Promise<void>;
-  retry?(taskId: string): Promise<void>;
-  skip?(taskId: string): Promise<void>;
-  diff?(): Promise<string>;
-  apply?(): Promise<void>;
-  discard?(): Promise<void>;
-  runs?(): Promise<StoredRun[]>;
-  openRun?(run: StoredRun): Promise<void>;
-  workflows?(): Promise<string[]>;
-  saveWorkflow?(name: string, plan: Plan): Promise<void>;
-  loadWorkflow?(name: string): Promise<Plan>;
+  /** Conversations, plus the change notifications for everything below. */
+  readonly state: CrewState;
+  tasks(): CrewTask[];
+  leadName(): string;
+  leadBusy(): boolean;
+  queued(): number;
+  send(text: string): void;
+  message(task: string, text: string): void;
+  /** Stops one task, or the lead's current reply. */
+  stop(task?: string): Promise<void>;
+  retry(task: string): void;
+  diff(task: string): Promise<string>;
+  accept(task: string): Promise<void>;
+  reject(task: string): Promise<void>;
+  onQuestion(handler: (question: Question) => void): void;
+  team(): AgentRole[];
+  updateTeam(team: AgentRole[]): Promise<void>;
+  models(): ModelCatalog;
+  presets(): Presets;
+  savePreset(name: string): Promise<void>;
+  setTheme(theme: string): Promise<void>;
+  autoMode(): boolean;
+  setAutoMode(enabled: boolean): Promise<void>;
+  usage(): Promise<UsageLimit[]>;
+  branch(): Promise<string>;
+  connections(): ConnectionInfo[];
+  importConnections(): Promise<string>;
+  runs(): Promise<StoredRun[]>;
+  restoreRun(run: StoredRun): Promise<void>;
+  discardRun(run: StoredRun): Promise<void>;
+  workflows(): Promise<string[]>;
+  saveWorkflow(): Promise<string>;
+  startWorkflow(name: string): Promise<void>;
   dispose(): Promise<void>;
 };
 
 export type AppProps = {
   backend: Backend;
   projectName?: string;
-  cwd?: string;
-  branch?: string;
   initialTheme?: string;
   onExit?: () => void;
 };

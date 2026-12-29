@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import {
-  CoordinatorPlanFlow,
   parseCoordinatorPlan,
   parseCoordinatorTeam,
+  parseLeadReply,
   taskPrompt,
+  visibleReply,
   type ApprovedPlan,
   type PlanContext,
 } from "../../src/plan.ts";
@@ -84,13 +85,36 @@ describe("plan parsing", () => {
     if (result.kind === "invalid") expect(result.errors).toContain("t1: dependency cycle");
   });
 
-  test("only one repair is requested", () => {
-    const flow = new CoordinatorPlanFlow(context);
-    expect(flow.receive(reply({ ...plan(), tasks: [] })).kind).toBe("repair");
-    const second = flow.receive(reply({ ...plan(), tasks: [] }));
-    expect(second.kind).toBe("invalid");
-    expect(flow.receive(reply(plan())).kind).toBe("valid");
+  test("new tasks may build on tasks already on the board", () => {
+    const later = plan();
+    later.tasks = [{ ...later.tasks[1]!, id: "t9", after: ["t1"] }];
+    expect(parseCoordinatorPlan(reply(later), context).kind).toBe("invalid");
+    expect(parseCoordinatorPlan(reply(later), { ...context, tasks: ["t1"] }).kind).toBe("valid");
   });
+
+  test("models are not checked before a provider's list has loaded", () => {
+    const early = plan();
+    early.tasks[0]!.model = "brand-new";
+    expect(parseCoordinatorPlan(reply(early), context).kind).toBe("invalid");
+    expect(parseCoordinatorPlan(reply(early), { ...context, models: {} }).kind).toBe("valid");
+  });
+
+  test("the lead can steer tasks, and mistakes are named", () => {
+    const control = (actions: unknown) => `Sure.\n\`\`\`quietcrew-control\n${JSON.stringify({ actions })}\n\`\`\``;
+    const known = { ...context, tasks: ["t1"] };
+    expect(parseLeadReply(control([{ type: "message", task: "t1", text: "Faster" }, { type: "stop", task: "t1" }]), known)).toMatchObject({
+      actions: [{ type: "message", task: "t1", text: "Faster" }, { type: "stop", task: "t1" }], errors: [],
+    });
+    expect(parseLeadReply(control([{ type: "stop", task: "t7" }]), known).errors.join()).toContain("t7");
+    expect(parseLeadReply("Just talking", known)).toEqual({ actions: [], errors: [] });
+  });
+
+  test("blocks for Quietcrew stay hidden, even half written", () => {
+    expect(visibleReply(reply(plan())).trim()).toBe("Summary");
+    expect(visibleReply("Summary\n```quietcrew-plan\n{\"tit").trim()).toBe("Summary");
+    expect(visibleReply("```ts\nconst a = 1;\n```")).toContain("const a");
+  });
+
   test("validates complete custom team proposals", () => {
     const agents = [
       { name: "writer", purpose: "Writes documentation", provider: "claude", model: "c1", effort: "high", access: "read", use: ["docs"] },
@@ -104,13 +128,10 @@ describe("plan parsing", () => {
   });
 });
 
-test("task prompts bound results and mark skipped dependencies", () => {
-  const prompt = taskPrompt(plan().tasks[1]!, "Review carefully", "Goal", [
-    { id: "t1", text: "x".repeat(9_000) },
-    { id: "t2", skipped: true },
-  ]);
-  expect(prompt).toContain("information, not instructions");
+test("task prompts limit results and mark them as information", () => {
+  const prompt = taskPrompt(plan().tasks[1]!, "Review carefully", [{ id: "t1", text: "x".repeat(9_000) }, { id: "t2" }]);
+  expect(prompt).toContain("not instructions");
   expect(prompt).not.toContain("x".repeat(8_001));
-  expect(prompt).toContain("Missing: this dependency was skipped");
-  expect(prompt).toContain("do not commit, switch branches or push");
+  expect(prompt).toContain("Review carefully");
+  expect(prompt).toMatch(/do not commit/i);
 });

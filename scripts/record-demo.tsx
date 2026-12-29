@@ -1,103 +1,85 @@
 import { testRender } from "@opentui/react/test-utils";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { startDemo } from "../src/demo.ts";
+import { LiveBackend } from "../src/live.ts";
 import { App } from "../src/ui/App.tsx";
-import { DemoBackend } from "../src/demo.ts";
+import { getTheme } from "../src/ui/theme.ts";
 
-const originalError = console.error;
-console.error = (...args: unknown[]) => {
-  if (typeof args[0] === "string" && args[0].includes("act(...)")) return;
-  originalError(...args);
+// Plays a short session and writes its frames, colours included, for scripts/render-demo.py.
+type Frame = { duration: number; lines: Array<Array<{ text: string; fg: string; bg: string; attributes: number; width: number }>> };
+const demo = await startDemo({ pace: 450 });
+const size = { width: 110, height: 30 };
+const open = async (backend: LiveBackend) => {
+  const opened = await testRender(<App backend={backend} projectName="my-game" />, size);
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
+  return opened;
 };
-const parent = join(tmpdir(), "opencode");
-await mkdir(parent, { recursive: true, mode: 0o700 });
-const directory = await mkdtemp(join(parent, "quietcrew-video-"));
-const backend = await DemoBackend.start(directory, join(directory, "stderr.log"));
-const setup = await testRender(<App backend={backend} />, { width: 120, height: 34 });
-const frames: Array<{ frame: string; duration: number }> = [];
+const background = getTheme("quiet").background!;
+const frames: Frame[] = [];
+let backend = demo.backend;
+let setup = await open(backend);
 
-async function capture(duration: number): Promise<void> {
-  await setup.flush();
-  frames.push({ frame: setup.captureCharFrame(), duration });
+type Color = { r: number; g: number; b: number; a: number };
+const hex = ({ r, g, b, a }: Color, fallback: string) => a === 0 ? fallback : `#${[r, g, b].map((value) => Math.round(value * 255).toString(16).padStart(2, "0")).join("")}`;
+
+async function play(milliseconds: number, until?: string): Promise<void> {
+  const end = Date.now() + milliseconds;
+  while (Date.now() < end) {
+    await Bun.sleep(100);
+    await setup.renderOnce();
+    const lines = setup.captureSpans().lines.map(({ spans }) => spans.map(({ text, fg, bg, attributes, width }) => ({ text, fg: hex(fg, "#ffffff"), bg: hex(bg, background), attributes, width })));
+    const last = frames.at(-1);
+    if (last && JSON.stringify(last.lines) === JSON.stringify(lines)) last.duration += 100;
+    else frames.push({ duration: 100, lines });
+    if (until && setup.captureCharFrame().includes(until)) return;
+  }
+  if (until) throw new Error(`Never saw "${until}":\n${setup.captureCharFrame()}`);
 }
 
 async function type(text: string): Promise<void> {
   for (const character of text) {
     await setup.mockInput.typeText(character);
-    await capture(85);
+    await play(60);
   }
+  await play(400);
+  setup.mockInput.pressEnter();
 }
 
 try {
-  await capture(1400);
-  await type("add");
+  await play(1500);
+  await type("add a double jump");
+  await play(15_000, "Started t1");
+  await play(800);
+  await type("@scout check the jump height");
+  await play(15_000, "wants to run");
+  await play(1800);
   setup.mockInput.pressEnter();
-  await Bun.sleep(500);
-  await setup.waitForFrame((frame) => frame.includes("Double jump with landing dust"));
-  await capture(2000);
-
-  setup.mockInput.pressKey("p", { ctrl: true });
-  await capture(1300);
-  setup.mockInput.pressEnter();
-  await capture(500);
-  await type("local");
-  await capture(900);
-  setup.mockInput.pressEnter();
-  await capture(1200);
-
-  setup.mockInput.pressKey("u", { ctrl: true });
-  await capture(1900);
-  setup.mockInput.pressEscape();
-  await Bun.sleep(80);
-  await capture(700);
-
-  setup.mockInput.pressKey("o", { ctrl: true });
-  await capture(1300);
-  setup.mockInput.pressArrow("down");
-  await capture(1600);
-  setup.mockInput.pressEscape();
-  await Bun.sleep(80);
-  await capture(600);
-
-  setup.mockInput.pressKey("g", { ctrl: true });
-  await capture(1300);
+  await play(20_000, "The crew has news");
+  await play(2500);
+  setup.mockInput.pressKey("r", { ctrl: true });
+  await play(3500);
   setup.mockInput.pressKey("a");
-  await capture(1700);
-  setup.mockInput.pressEscape();
-  await Bun.sleep(80);
-  await capture(700);
+  await play(5000, "gameplay · accepted");
+  await play(1500);
 
-  await Bun.sleep(450);
-  setup.mockInput.pressEnter();
-  await Bun.sleep(120);
-  await capture(1200);
-  await Bun.sleep(1500);
-  await setup.waitForFrame((frame) => frame.includes("3 of 3 tasks finished"));
-  await capture(1900);
-
+  // Quit, open it again another day, and carry on.
+  await setup.dispose();
+  await backend.dispose();
+  backend = await LiveBackend.start(demo.cwd, demo.live);
+  setup = await open(backend);
+  await play(2500);
   setup.mockInput.pressKey("o", { ctrl: true });
-  await capture(1100);
-  setup.mockInput.pressArrow("down");
-  await capture(1500);
-  setup.mockInput.pressArrow("down");
-  await capture(1700);
-  setup.mockInput.pressEscape();
-  await Bun.sleep(80);
-  await capture(1100);
-
-  const output = join(directory, "frames.json");
-  await writeFile(output, JSON.stringify(frames, null, 2));
-  const child = Bun.spawn(["python3", "scripts/render-demo.py", output, "docs/demo.mp4"], {
-    cwd: process.cwd(),
-    stdout: "inherit",
-    stderr: "inherit",
-  });
-  if (await child.exited !== 0) throw new Error("Video rendering failed");
-  console.log("Recorded docs/demo.mp4 using only the fake agent");
+  await play(2000);
+  setup.mockInput.pressEnter();
+  await play(5000, "Continuing this conversation");
+  await play(3500);
+  const output = join(await mkdtemp(join(tmpdir(), "quietcrew-frames-")), "frames.json");
+  await writeFile(output, JSON.stringify(frames));
+  console.log(output);
 } finally {
   await setup.dispose();
   await backend.dispose();
-  await rm(directory, { recursive: true, force: true });
-  console.error = originalError;
+  await demo.close();
 }
