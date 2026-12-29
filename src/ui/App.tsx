@@ -90,7 +90,9 @@ export function App({
   const [catalog, setCatalog] = useState<ModelCatalog>({});
   const [usage, setUsage] = useState<UsageLimit[]>([]);
   const [agentTranscripts, setAgentTranscripts] = useState<Record<string, string>>({});
+  const [pendingAgent, setPendingAgent] = useState(false);
   const [scheduledTasks, setScheduledTasks] = useState<ScheduledTask[]>([]);
+  const autoRecoveryAttempts = useRef(new Map<string, number>());
   const [connections, setConnections] = useState<ConnectionInfo[]>([]);
   const [connectionAgent, setConnectionAgent] = useState(0);
   const [permission, setPermission] = useState<PermissionPresentation>();
@@ -422,10 +424,50 @@ export function App({
     await backend.cancel();
   }
 
+  async function sendAgentMessage(agent: string, message: string): Promise<void> {
+    if (!backend.sendToAgent) throw new Error("Direct agent chat is not available");
+    setPendingAgent(true);
+    try {
+      await backend.sendToAgent(agent, message, () => undefined);
+      setAgentTranscripts((current) => ({
+        ...current,
+        [agent]: backend.agentTranscript?.(agent) ?? current[agent] ?? "",
+      }));
+    } finally {
+      setPendingAgent(false);
+    }
+  }
+
+  function recoverAutomatically(task: ScheduledTask): void {
+    const attempts = (autoRecoveryAttempts.current.get(task.id) ?? 0) + 1;
+    autoRecoveryAttempts.current.set(task.id, attempts);
+    if (attempts > 2) {
+      setNotice(`${task.agent} needs attention · auto recovery stopped after 2 attempts; skipping`);
+      void backend.skip?.(task.id);
+      return;
+    }
+    setNotice(`Auto recovery ${attempts}/2 · asking lead about ${task.agent}`);
+    if (!backend.recover) {
+      void backend.skip?.(task.id);
+      return;
+    }
+    void backend.recover(task.id).catch((error: unknown) => {
+      setNotice(`${error instanceof Error ? error.message : String(error)} · skipping ${task.agent}`);
+      void backend.skip?.(task.id);
+    });
+  }
+
   function updateScheduledTasks(tasks: ScheduledTask[]): void {
     setScheduledTasks(tasks);
     for (const task of tasks) {
       const key = `${task.id}:${task.attempt}:${task.state}`;
+      if (autoMode && (task.state === "needs-you" || ["failed", "conflict"].includes(task.state))) {
+        if (!notifiedTasks.current.has(key)) {
+          notifiedTasks.current.add(key);
+          recoverAutomatically(task);
+        }
+        continue;
+      }
       if (task.state === "needs-you" && task.reason === "limit" && !notifiedTasks.current.has(key)) {
         notifiedTasks.current.add(key);
         const hasFallback = backend.canFallback?.(task.id) === true;
@@ -485,6 +527,7 @@ export function App({
   async function approvePlan(override?: Plan): Promise<void> {
     const approved = override ?? plan;
     if (!approved) return;
+    autoRecoveryAttempts.current.clear();
     setPlan(undefined);
     setPlanFocused(false);
     if (!backend.run) {
@@ -767,6 +810,8 @@ export function App({
             team={team}
             tasks={scheduledTasks}
             transcripts={agentTranscripts}
+            pending={pendingAgent}
+            onSend={sendAgentMessage}
             onClose={goBack}
           />
         ) : screen === "usage" ? (

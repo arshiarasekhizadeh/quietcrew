@@ -83,6 +83,8 @@ export type Backend = {
   setEventHandler?(handler: (text: string) => void): void;
   usage?(): Promise<UsageLimit[]>;
   agentTranscript?(agent: string): string;
+  sendToAgent?(agent: string, message: string, onChunk: (text: string) => void): Promise<string>;
+  recover?(taskId: string): Promise<void>;
   connections?(): Promise<ConnectionInfo[]>;
   importConnections?(): Promise<ConnectionInfo[]>;
   run?(plan: Plan, onChange: (tasks: ScheduledTask[]) => void, continueDirty?: boolean): Promise<ScheduledTask[]>;

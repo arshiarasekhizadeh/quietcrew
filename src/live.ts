@@ -73,6 +73,9 @@ export class LiveBackend implements Backend {
   private coordinatorFlow?: CoordinatorPlanFlow;
   private firstCoordinatorPrompt = true;
   private stream?: (text: string) => void;
+  private readonly sessionStreams = new Map<AcpSession, (text: string) => void>();
+  private readonly directSessions = new Map<string, AcpSession>();
+  private readonly directFirstPrompts = new Map<string, boolean>();
   private permissionHandler?: (request: PermissionPresentation) => void;
   private eventHandler?: (text: string) => void;
   private readonly allowedRunActions = new Map<string, Set<string>>();
@@ -203,6 +206,12 @@ export class LiveBackend implements Backend {
     for (const agent of removed) {
       if (dirname(agent.path) === configPaths().agents) await unlink(agent.path);
     }
+    for (const session of this.directSessions.values()) {
+      this.activeSessions.delete(session);
+      await session.dispose();
+    }
+    this.directSessions.clear();
+    this.directFirstPrompts.clear();
     this.roles = team.map((role) => ({ ...role }));
     this.agents = updated;
     if (coordinatorChanged) {
@@ -247,6 +256,37 @@ export class LiveBackend implements Backend {
       return reply;
     } finally {
       this.stream = undefined;
+    }
+  }
+
+  async sendToAgent(agentName: string, message: string, onChunk: (text: string) => void): Promise<string> {
+    if (agentName === this.coordinatorAgent?.name || agentName === this.config.coordinator) {
+      return this.send(message, onChunk);
+    }
+    const agent = this.agents.find((candidate) => candidate.name === agentName);
+    if (!agent) throw new Error(`Unknown agent ${agentName}`);
+    let session = this.directSessions.get(agentName);
+    if (!session) {
+      session = await this.startAgentSession(agent, agent.access, this.cwd, agent.use ?? []);
+      this.directSessions.set(agentName, session);
+      this.directFirstPrompts.set(agentName, true);
+      this.activeSessions.add(session);
+    }
+    const first = this.directFirstPrompts.get(agentName) === true;
+    const prompt = first
+      ? `${agent.instructions}\n\nRules: stay in this folder; do not commit, switch branches or push; answer the user directly and honestly.\n\n${message}`
+      : message;
+    this.directFirstPrompts.set(agentName, false);
+    this.sessionStreams.set(session, onChunk);
+    try {
+      return await this.prompt(session, prompt, agentName);
+    } catch (error) {
+      this.directSessions.delete(agentName);
+      this.activeSessions.delete(session);
+      await session.dispose();
+      throw error;
+    } finally {
+      this.sessionStreams.delete(session);
     }
   }
 
@@ -427,6 +467,31 @@ export class LiveBackend implements Backend {
     this.activeScheduler.skip(taskId);
   }
 
+  async recover(taskId: string): Promise<void> {
+    if (!this.config.auto_mode) throw new Error("Automatic recovery requires auto mode");
+    const scheduler = this.activeScheduler;
+    if (!scheduler) throw new Error("No active run");
+    const task = scheduler.snapshot().find((candidate) => candidate.id === taskId);
+    if (!task) throw new Error(`Unknown task ${taskId}`);
+    const fallback = scheduler.fallbackFor(taskId);
+    const coordinator = await this.ensureCoordinator();
+    const response = await this.prompt(
+      coordinator,
+      `Automatic recovery is enabled. A task needs a recovery decision. Do not run tools or claim to have fixed it.\nTask: ${task.id} · ${task.title}\nAgent: ${task.agent}\nState: ${task.state}\nError: ${task.error ?? "none"}\nAvailable fallback agent: ${fallback ?? "none"}\nChoose exactly one action: retry the same agent, use the named fallback if available, skip this task, or stop the run. Respond with only compact JSON: {"action":"retry|fallback|skip|stop","reason":"short reason"}`,
+      "coordinator",
+    );
+    const match = response.match(/\{\s*"action"\s*:\s*"(retry|fallback|skip|stop)"\s*,\s*"reason"\s*:\s*"((?:\\.|[^"\\])*)"\s*\}/);
+    if (!match) throw new Error(`Coordinator returned an invalid recovery decision: ${response}`);
+    const action = match[1] as "retry" | "fallback" | "skip" | "stop";
+    const reason = match[2] ?? "no reason given";
+    this.eventHandler?.(`Auto recovery for ${task.agent}: ${action} · ${reason}`);
+    if (action === "retry") await this.retry(taskId);
+    else if (action === "fallback" && fallback) await this.fallback(taskId);
+    else if (action === "fallback") await this.retry(taskId);
+    else if (action === "skip") await this.skip(taskId);
+    else await this.cancel();
+  }
+
   private async diffStat(cwd: string): Promise<string> {
     if (this.sharedNoGit) return "";
     if (this.sharedRun) return gitText(cwd, ["diff", "--stat"]);
@@ -502,6 +567,9 @@ export class LiveBackend implements Backend {
       this.textBuffers.delete(session);
       await session.dispose();
     }
+    this.directSessions.clear();
+    this.directFirstPrompts.clear();
+    this.sessionStreams.clear();
   }
 
   private async ensureCoordinator(): Promise<AcpSession> {
@@ -607,7 +675,8 @@ export class LiveBackend implements Backend {
       onPermission: (request, known) => this.permission(agent, access, cwd, request, known),
       onUpdate: ({ update }) => {
         if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") {
-          this.stream?.(update.content.text);
+          const stream = this.sessionStreams.get(session) ?? this.stream;
+          stream?.(update.content.text);
           this.textBuffers.set(session, `${this.textBuffers.get(session) ?? ""}${update.content.text}`);
           this.appendAgentTranscript(agent.name, update.content.text);
         }

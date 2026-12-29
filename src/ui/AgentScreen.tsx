@@ -16,14 +16,19 @@ const statusMarks: Record<AgentStatus, string> = {
   stopped: "×",
 };
 
-export function AgentScreen({ team, tasks, transcripts, onClose }: {
+export function AgentScreen({ team, tasks, transcripts, pending, onSend, onClose }: {
   team: AgentRole[];
   tasks: ScheduledTask[];
   transcripts: Record<string, string>;
+  pending: boolean;
+  onSend(agent: string, message: string): Promise<void>;
   onClose(): void;
 }) {
   const theme = useTheme();
   const [row, setRow] = useState(0);
+  const [draft, setDraft] = useState("");
+  const [composing, setComposing] = useState(false);
+  const [error, setError] = useState("");
   const transcriptRef = useRef<ScrollBoxRenderable>(null);
   const agent = team[Math.min(row, Math.max(0, team.length - 1))] ?? team[0];
   const assigned = agent ? tasks.filter((task) => task.agent === agent.name) : [];
@@ -31,16 +36,37 @@ export function AgentScreen({ team, tasks, transcripts, onClose }: {
   const fallback = active?.result ?? active?.error ?? "";
   const transcript = (agent ? transcripts[agent.name] : "") || fallback;
 
+  async function send(): Promise<void> {
+    if (!agent || pending || !draft.trim()) return;
+    const message = draft.trim();
+    setDraft("");
+    setError("");
+    try {
+      await onSend(agent.name, message);
+    } catch (cause) {
+      setDraft(message);
+      setError(cause instanceof Error ? cause.message : String(cause));
+    }
+  }
+
   useKeyboard((event) => {
     if (matchesKey(event, keys.back)) {
       event.preventDefault();
-      onClose();
+      if (composing) setComposing(false);
+      else onClose();
       return;
     }
-    if (matchesKey(event, keys.up) || matchesKey(event, keys.down)) {
+    if (matchesKey(event, keys.focus)) {
+      event.preventDefault();
+      setComposing((current) => !current);
+      return;
+    }
+    if (!composing && (matchesKey(event, keys.up) || matchesKey(event, keys.down))) {
       event.preventDefault();
       const direction = matchesKey(event, keys.up) ? -1 : 1;
       setRow((current) => (current + direction + team.length) % team.length);
+      setDraft("");
+      setError("");
       transcriptRef.current?.scrollTo(0);
       return;
     }
@@ -54,7 +80,7 @@ export function AgentScreen({ team, tasks, transcripts, onClose }: {
     <box flexDirection="column" flexGrow={1} padding={2}>
       <box flexDirection="row" justifyContent="space-between" marginBottom={1} flexShrink={0}>
         <text fg={theme.text}>Agents</text>
-        <text fg={theme.dim}>{team.length ? `${row + 1} of ${team.length}` : "empty"}</text>
+        <text fg={pending ? theme.accent : theme.dim}>{pending ? "working…" : team.length ? `${row + 1} of ${team.length}` : "empty"}</text>
       </box>
       <box flexDirection="row" flexGrow={1} flexBasis={0} minHeight={0}>
         <box flexDirection="column" width={25} flexShrink={0} paddingRight={2}>
@@ -96,13 +122,31 @@ export function AgentScreen({ team, tasks, transcripts, onClose }: {
               stickyStart="bottom"
             >
               <text fg={theme.text}>
-                {sanitizeText(transcript || "No output yet. Run a task to see this agent's work and tool activity.")}
+                {sanitizeText(transcript || "No output yet. Run a task or send this agent a message.")}
               </text>
             </scrollbox>
           </box>
         )}
       </box>
-      <text fg={theme.dim} marginTop={1} flexShrink={0}>↑↓ agent   pgup/pgdn scroll   esc back</text>
+      {error && <text fg={theme.error} flexShrink={0}>{sanitizeText(error)}</text>}
+      {agent && (
+        <box flexDirection="row" marginTop={1} flexShrink={0}>
+          <text fg={composing ? theme.accent : theme.dim}>› </text>
+          <input
+            value={draft}
+            focused={composing}
+            onInput={setDraft}
+            onSubmit={() => void send()}
+            placeholder={`Message ${agent.name}`}
+            placeholderColor={theme.dim}
+            textColor={theme.text}
+            focusedTextColor={theme.text}
+            backgroundColor={theme.background}
+            focusedBackgroundColor={theme.background}
+          />
+        </box>
+      )}
+      <text fg={theme.dim} marginTop={1} flexShrink={0}>tab chat   enter send   ↑↓ agent   pgup/pgdn scroll   esc back</text>
     </box>
   );
 }

@@ -105,6 +105,53 @@ describe("live run validation", () => {
     expect(await backend.permission(agent, "edit", "/tmp/project", request, undefined)).toBe("deny");
   });
 
+  test("direct agent chats reuse one session and prefix instructions once", async () => {
+    const backend = Object.create(LiveBackend.prototype) as any;
+    backend.config = { coordinator: "lead" };
+    backend.directSessions = new Map();
+    backend.directFirstPrompts = new Map();
+    backend.activeSessions = new Set();
+    backend.sessionStreams = new Map();
+    const session = {};
+    let starts = 0;
+    const prompts: string[] = [];
+    backend.startAgentSession = async () => {
+      starts += 1;
+      return session;
+    };
+    backend.prompt = async (_session: unknown, prompt: string) => {
+      prompts.push(prompt);
+      return "ok";
+    };
+    backend.agents = [{
+      name: "builder", about: "Build", provider: "codex", access: "edit", use: [], instructions: "Build carefully",
+      path: "builder.md", hash: "", project: false, warnings: [],
+    }];
+    await backend.sendToAgent("builder", "First", () => undefined);
+    await backend.sendToAgent("builder", "Second", () => undefined);
+    expect(starts).toBe(1);
+    expect(prompts[0]).toContain("Build carefully");
+    expect(prompts[1]).toBe("Second");
+  });
+
+  test("automatic recovery follows the lead decision", async () => {
+    const backend = Object.create(LiveBackend.prototype) as any;
+    backend.config = { auto_mode: true };
+    const skipped: string[] = [];
+    backend.activeScheduler = {
+      snapshot: () => [{ id: "t1", title: "QA", agent: "qa-release", state: "failed", error: "repeat", attempt: 1, after: [], use: [], mode: "read", instructions: "QA" }],
+      fallbackFor: () => undefined,
+      skip: (id: string) => skipped.push(id),
+    };
+    backend.ensureCoordinator = async () => ({});
+    backend.prompt = async () => '{"action":"skip","reason":"repeat failure"}';
+    let notice = "";
+    backend.eventHandler = (text: string) => { notice = text; };
+    await backend.recover("t1");
+    expect(skipped).toEqual(["t1"]);
+    expect(notice).toContain("repeat failure");
+  });
+
   test("missing model and effort remain unset rather than becoming config values", () => {
     const agent: AgentConfig = {
       name: "lead",

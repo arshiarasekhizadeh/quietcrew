@@ -94,6 +94,10 @@ export class DemoBackend implements Backend {
     }
   }
 
+  async sendToAgent(_agent: string, message: string, onChunk: (text: string) => void): Promise<string> {
+    return this.send(message, onChunk);
+  }
+
   async cancel(): Promise<void> {
     if (this.activeScheduler) this.activeScheduler.stop();
     else await this.session.cancel();

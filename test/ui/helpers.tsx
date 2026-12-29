@@ -15,6 +15,9 @@ export class TestBackend implements Backend {
   permissionHandler?: (request: PermissionPresentation) => void;
   teamUpdates = 0;
   transcripts: Record<string, string> = {};
+  agentSent: Array<{ agent: string; message: string }> = [];
+  recovered: string[] = [];
+  skipped: string[] = [];
   automatic = false;
   private waiting?: { resolve(value: string): void };
 
@@ -61,6 +64,22 @@ export class TestBackend implements Backend {
 
   agentTranscript(agent: string): string {
     return this.transcripts[agent] ?? "";
+  }
+
+  async sendToAgent(agent: string, message: string, onChunk: (text: string) => void): Promise<string> {
+    this.agentSent.push({ agent, message });
+    const reply = `${agent} reply: ${message}`;
+    this.transcripts[agent] = `${this.transcripts[agent] ?? ""}${reply}`;
+    onChunk(reply);
+    return reply;
+  }
+
+  async recover(taskId: string): Promise<void> {
+    this.recovered.push(taskId);
+  }
+
+  async skip(taskId: string): Promise<void> {
+    this.skipped.push(taskId);
   }
 
   async updateTeam(): Promise<void> {

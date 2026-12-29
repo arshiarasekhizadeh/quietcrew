@@ -228,6 +228,29 @@ describe("automatic approvals", () => {
     expect(ran).toBe(true);
     expect(setup.captureCharFrame()).not.toContain("enter approve");
   });
+  test("asks the lead to recover failures and stops retry loops", async () => {
+    const backend = new TestBackend(planReply);
+    backend.automatic = true;
+    backend.run = async (plan, onChange) => {
+      for (const attempt of [0, 1, 2]) {
+        onChange(plan.tasks.map((task) => ({
+          ...task,
+          state: "failed",
+          error: "QA failed again",
+          attempt,
+        })));
+      }
+      return plan.tasks.map((task) => ({ ...task, state: "failed", error: "QA failed again", attempt: 2 }));
+    };
+    const { setup } = await renderApp(backend, "quiet", 140);
+    await setup.mockInput.typeText("add");
+    setup.mockInput.pressEnter();
+    await Bun.sleep(100);
+    await setup.flush();
+    expect(backend.recovered).toEqual(["t1", "t1"]);
+    expect(backend.skipped).toEqual(["t1"]);
+    expect(setup.captureCharFrame()).toContain("auto recovery stopped after 2 attempts");
+  });
 });
 
 describe("usage limits", () => {
@@ -303,6 +326,25 @@ describe("agent inspector", () => {
     await Bun.sleep(50);
     await setup.flush();
     expect(setup.captureCharFrame()).toContain("What should we make together?");
+  });
+});
+
+describe("direct agent sessions", () => {
+  test("messages the selected agent from the inspector", async () => {
+    const backend = new TestBackend();
+    const { setup } = await renderApp(backend, "quiet", 140);
+    setup.mockInput.pressKey("o", { ctrl: true });
+    await setup.flush();
+    setup.mockInput.pressArrow("down");
+    await setup.flush();
+    setup.mockInput.pressTab();
+    await setup.mockInput.typeText("Check the physics boundaries");
+    setup.mockInput.pressEnter();
+    await Bun.sleep(60);
+    await setup.flush();
+    expect(backend.agentSent).toEqual([{ agent: "builder", message: "Check the physics boundaries" }]);
+    expect(setup.captureCharFrame()).toContain("builder reply: Check the physics boundaries");
+    expect(setup.captureCharFrame()).toContain("Message builder");
   });
 });
 
