@@ -16,11 +16,11 @@ Run `bun run demo` for the account-free UI. Tests must use temporary folders and
 
 ## Design rules
 
-- Keep the UI quiet: no borders, one accent, and space for grouping.
+- Keep the UI quiet: thin rounded panels, one accent plus one colour per agent, and one settings popup instead of new screens.
 - `src/ui` never spawns processes or runs Git. Engine files never import from `src/ui`.
 - All colours come from `src/ui/theme.ts`; all key bindings come from `src/ui/keys.ts`.
 - Never invent provider model IDs, option IDs or CLI flags. Read them from the installed provider.
-- Commands require approval. Do not weaken permission, project-agent, secret-redaction, or branch-safety rules to make a test pass.
+- Read-only commands, tests and builds run without asking; everything else needs approval. Do not weaken permission, project-agent, secret-redaction, or branch-safety rules to make a test pass.
 - Use exact dependency versions.
 - Do not include personal paths, account names, email addresses, tokens, or live transcripts in commits.
 

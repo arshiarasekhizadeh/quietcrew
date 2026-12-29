@@ -1,6 +1,6 @@
 {
   "name": "quietcrew",
-  "version": "0.1.3",
+  "version": "0.2.0",
   "description": "Coordinate Claude, Codex, Gemini and OpenCode agents in one calm multi-agent terminal with custom teams, MCP tools and live transcripts.",
   "type": "module",
   "license": "MIT",
@@ -34,7 +34,6 @@
   "files": [
     "src",
     "test/fake-agent.ts",
-    "docs/demo.mp4",
     "examples",
     "README.md",
     "LICENSE"

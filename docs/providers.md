@@ -8,6 +8,9 @@ Live M1 probe results from 2026-12-27. Each provider ran in an isolated temporar
 - **Antigravity runs commands and edits without asking in some cases.** Its command permission gate passed, but an edit outside the workspace succeeded with zero permission requests. Quietcrew marks this provider `runs commands without asking`: it is limited to read tasks by default, and edit tasks require the user's explicit `allow_unsupervised: true` setting. Its failed gate is not waived.
 - Codex 0.180.0 removed `approval_policy = "untrusted"`. The custom-profile fallback was probed but the adapter could not match the resulting session permissions to an available mode. The working configuration follows Codex's current documented migration: no explicit approval policy, `approvals_reviewer = "user"`, `sandbox_mode = "workspace-write"`, and `trust_level = "untrusted"` for the task workspace only. All Codex gates then passed. No user Codex configuration was changed.
 
+- **Antigravity model names.** Its CLI lists names such as `gemini-4-neon-high`, but a session only accepts `gemini-4-neon` with a separate effort. Quietcrew reads the list from a session and translates names saved by older versions.
+- **Codex ends its turn when a command is denied.** Quietcrew then tells it to carry on without that command, up to three times per turn.
+
 ## claude
 
 Selected: mode `default`, model `opus`, effort `high`.

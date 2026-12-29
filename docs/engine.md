@@ -1,17 +1,12 @@
 # Engine verification
 
-M3 live run in a temporary Git repository. No local paths or transcripts are recorded.
+`bun run probe:engine` runs a real lead and four real agents in a temporary Git repository. No local paths or transcripts are recorded.
 
-- Result: **PASS**
-- Parallel edits: Claude and OpenCode, each in its own worktree
-- Review: Codex in a read-only worktree created from the merged run branch
-- Retries used: t2
-- Before Apply: original branch, index and files unchanged
-- Apply: exactly claude.txt and opencode.txt staged
-- Processes: all agent process groups exited
-
-## Live settings
-
-- opencode: mode quietcrew; model tff/kimi-k3.1-pro; effort default
-- claude: mode default; model opus; effort high
-- codex: mode read-only; model gpt-6-luna; effort medium
+- Result: **PASS** in 40 s
+- The lead turned one message into parallel tasks
+- The lead answered while agents were working
+- Antigravity ran with an old saved model name
+- Codex reviewed both results before they were accepted
+- Accepting one task changed only that task's file
+- A change requested during review landed in the same task
+- Questions asked (all denied): 1
