@@ -18,7 +18,7 @@ A coordinator proposes a plan and approval is required by default; optional Auto
 
 [Open the demo in a new tab](https://github.com/arshiarasekhizadeh/quietcrew/releases/download/v0.1.2/demo.mp4)
 
-[Provider verification](https://github.com/arshiarasekhizadeh/quietcrew/blob/main/docs/providers.md) · [Engine verification](https://github.com/arshiarasekhizadeh/quietcrew/blob/main/docs/engine.md) · [v0.1.2 release notes](https://github.com/arshiarasekhizadeh/quietcrew/blob/main/docs/releases/v0.1.2.md)
+[Provider verification](https://github.com/arshiarasekhizadeh/quietcrew/blob/main/docs/providers.md) · [Engine verification](https://github.com/arshiarasekhizadeh/quietcrew/blob/main/docs/engine.md) · [v0.1.3 release notes](https://github.com/arshiarasekhizadeh/quietcrew/blob/main/docs/releases/v0.1.3.md)
 
 ## Install
 
@@ -31,7 +31,7 @@ bun install -g quietcrew
 quietcrew
 ```
 
-You can also install the GitHub `v0.1.2` tag with `bun install -g arshiarasekhizadeh/quietcrew#v0.1.2`, or a local checkout with `bun install -g /absolute/path/to/quietcrew`.
+You can also install the GitHub `v0.1.3` tag with `bun install -g arshiarasekhizadeh/quietcrew#v0.1.3`, or a local checkout with `bun install -g /absolute/path/to/quietcrew`.
 
 The short command is `qc`. For a completely account-free tour:
 
@@ -88,7 +88,7 @@ Screens remember navigation history. For example, **Team → Models → Esc** re
 
 ## Agent activity
 
-`ctrl+o` opens the agent inspector. Use **↑/↓** to switch agents and see each agent's provider, model, current task and state. The transcript includes model output and tool activity while work is running, and remains available after completion. **PageUp/PageDown** scrolls the transcript; **Esc** returns to chat.
+`ctrl+o` opens the agent inspector. Use **↑/↓** to switch agents and see each agent's provider, model, current task and state. The transcript includes model output and tool activity while work is running, and remains available after completion. Press **Tab** to open a direct persistent chat with the selected agent, type a message, and press **Enter** to send it. **PageUp/PageDown** scrolls the transcript; **Esc** leaves the composer or returns to chat.
 
 ## Customising
 
@@ -152,7 +152,7 @@ Workflows are reusable plans. Press `w` on a plan to save it, or open **Saved wo
 
 ## Auto mode
 
-`ctrl+a` opens an explicit confirmation for automatic approvals. Once enabled, every proposed plan and command permission is approved automatically, and the composer shows **AUTO**. The setting persists in `config.yaml` as `auto_mode: true`; press `ctrl+a` again to disable it. This can run commands that reach outside the workspace, and a worktree is not a sandbox. Approval remains required by default.
+`ctrl+a` opens an explicit confirmation for automatic approvals. Once enabled, every proposed plan and command permission is approved automatically, and the composer shows **AUTO**. Failed, conflicting, or limited tasks ask the lead for a recovery decision—retry, fallback, skip, or stop—instead of waiting for you. At most two automatic recoveries are attempted per task before it is skipped, preventing recovery loops. The setting persists in `config.yaml` as `auto_mode: true`; press `ctrl+a` again to disable it. This can run commands that reach outside the workspace, and a worktree is not a sandbox. Approval remains required by default.
 
 ## Safety limits
 
