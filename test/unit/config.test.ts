@@ -6,7 +6,9 @@ import {
   ConfigLoader,
   parseAgentFile,
   parseConfig,
+  updateAgentFile,
   updateYamlScalars,
+  type AgentConfig,
 } from "../../src/config.ts";
 
 describe("config", () => {
@@ -54,6 +56,30 @@ describe("config", () => {
 
   test("reserved keys are rejected", () => {
     expect(() => parseConfig("version: 1\nconstructor: bad\n")).toThrow("reserved key");
+  });
+  test("agent updates replace complete multiline use fields", async () => {
+    for (const oldUse of ["use:\n  []", "use:\n  - docs\n  - build"]) {
+      const directory = await mkdtemp(join(tmpdir(), "quietcrew-agent-update-"));
+      const file = join(directory, "lead.md");
+      try {
+        await writeFile(file, `---\nname: lead\nabout: Lead\nprovider: claude\naccess: read\n${oldUse}\nmodel: opus\n---\nLead instructions\n`);
+        const agent: AgentConfig = {
+          name: "lead", about: "Lead", provider: "claude", model: "opus", access: "read", use: ["new-tool"],
+          instructions: "Lead instructions", path: file, hash: "", project: false, warnings: [],
+        };
+        await updateAgentFile(agent);
+        const updated = await readFile(file, "utf8");
+        expect(parseAgentFile(updated, file, { project: false }).use).toEqual(["new-tool"]);
+        expect(updated).toContain("model: opus");
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+      }
+    }
+  });
+
+  test("agent YAML errors name the affected file", () => {
+    expect(() => parseAgentFile("---\nuse: [broken\n---\nInstructions\n", "broken-agent.md", { project: false }))
+      .toThrow("broken-agent.md: invalid YAML frontmatter");
   });
 });
 

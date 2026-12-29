@@ -200,7 +200,12 @@ export function parseAgentFile(
 ): AgentConfig {
   const match = source.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
   if (!match) throw new Error(`${path}: add a YAML frontmatter block between --- lines`);
-  const data = Bun.YAML.parse(match[1] ?? "");
+  let data: unknown;
+  try {
+    data = Bun.YAML.parse(match[1] ?? "");
+  } catch (error) {
+    throw new Error(`${path}: invalid YAML frontmatter: ${error instanceof Error ? error.message : String(error)}`);
+  }
   rejectReservedKeys(data, path);
   if (options.project && data && typeof data === "object" && !Array.isArray(data)) {
     for (const key of ["command", "providers"]) {
@@ -292,9 +297,16 @@ export async function updateAgentFile(agent: AgentConfig): Promise<void> {
   });
   if (!agent.fallback) frontmatter = frontmatter.replace(/^fallback:.*(?:\r?\n|$)/m, "");
   const use = `use: [${agent.use.join(", ")}]`;
-  frontmatter = /^use:.*$/m.test(frontmatter)
-    ? frontmatter.replace(/^use:.*$/m, use)
-    : `${frontmatter.trimEnd()}\n${use}\n`;
+  const lines = frontmatter.split("\n");
+  const useLine = lines.findIndex((line) => /^use:/.test(line));
+  if (useLine >= 0) {
+    let end = useLine + 1;
+    while (end < lines.length && /^\s/.test(lines[end] ?? "")) end += 1;
+    lines.splice(useLine, end - useLine, use);
+    frontmatter = lines.join("\n");
+  } else {
+    frontmatter = `${frontmatter.trimEnd()}\n${use}\n`;
+  }
   await atomicWrite(agent.path, `${match[1]}${frontmatter}${match[3]}${agent.instructions}`);
 }
 
