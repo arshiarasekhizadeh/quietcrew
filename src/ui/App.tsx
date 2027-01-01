@@ -168,6 +168,39 @@ export function App({ backend, projectName = "project", initialTheme = "quiet", 
     }, ...current]);
   }
 
+  function clearBoard(): void {
+    const current = backend.tasks();
+    if (!current.length) return setNotice("The board is already empty");
+    if (backend.leadBusy() || current.some((item) => ["running", "waiting"].includes(item.state))) {
+      return setNotice("Agents are still working. Wait for them or stop them with ctrl+x first.");
+    }
+    const describe = () => backend.tasks().filter((item) => ["review", "failed", "limit", "stopped"].includes(item.state))
+      .map((item) => `${item.id} ${item.title} (${taskLook[item.state].label})`).join("\n");
+    const unaccepted = describe();
+    setFocus("composer");
+    setQuestions((items) => [{
+      id: "clear",
+      title: "Clear the board?",
+      body: `Removes every task and its conversation. Files that are only in a task's own copy are deleted.${unaccepted ? `\nNot accepted yet:\n${unaccepted}` : ""}`,
+      respond: (answer) => {
+        if (answer === "deny") return;
+        // Work that finished while the question was open was never mentioned in it.
+        if (describe() !== unaccepted) return clearBoard();
+        attempt(() => backend.clearBoard().then(() => {
+          leaveTasks();
+          setNotice("Board cleared");
+        }));
+      },
+    }, ...items.filter((item) => item.id !== "clear")]);
+  }
+
+  /** The board is a different one now: t1 is no longer the same task. */
+  function leaveTasks(): void {
+    for (const id of drafts.current.keys()) if (id !== "lead") drafts.current.delete(id);
+    setQuestions((current) => current.filter((item) => !item.thread));
+    show("lead");
+  }
+
   function applyTheme(name: string): void {
     setThemeName(name);
     attempt(() => backend.setTheme(name));
@@ -189,6 +222,7 @@ export function App({ backend, projectName = "project", initialTheme = "quiet", 
     { label: `Auto mode: turn ${backend.autoMode() ? "off" : "on"}`, hint: keys.auto, run: () => { close(); toggleAuto(); } },
     ...settingsTabs.filter((tab) => tab !== "Actions").map((tab) => ({ label: `Open ${tab}`, hint: { Team: keys.team, Models: keys.models, History: keys.history, Usage: keys.usage }[tab as string], run: () => settings(tab) })),
     { label: `${boardHidden ? "Show" : "Hide"} the board`, hint: keys.board, run: () => { close(); setBoardHidden(!boardHidden); } },
+    { label: "Clear the board", hint: "c on the board", run: () => { close(); clearBoard(); } },
     { label: `${details ? "Hide" : "Show"} every step agents take`, hint: keys.details, run: () => { close(); setDetails(!details); } },
     ...workflows.map((workflow) => ({ label: `Start workflow ${workflow}`, run: () => { close(); attempt(() => backend.startWorkflow(workflow)); } })),
     ...builtInThemes.map((name) => ({ label: `Theme: ${name}`, hint: themeName === name ? "current" : undefined, run: () => applyTheme(name) })),
@@ -222,7 +256,8 @@ export function App({ backend, projectName = "project", initialTheme = "quiet", 
       else if (event.name === "r" && !event.ctrl) {
         const chosen = tasks[selected - 1];
         if (chosen) attempt(() => backend.retry(chosen.id));
-      } else return;
+      } else if (event.name === "c" && !event.ctrl) clearBoard();
+      else return;
     } else if (!(question && !hasDraft) && matchesKey(event, keys.scrollUp)) conversation.current?.scrollBy(-0.8, "viewport");
     else if (!(question && !hasDraft) && matchesKey(event, keys.scrollDown)) conversation.current?.scrollBy(0.8, "viewport");
     else return;
@@ -239,7 +274,7 @@ export function App({ backend, projectName = "project", initialTheme = "quiet", 
   const entries = backend.state.thread(thread);
   const queued = task ? 0 : backend.queued();
   const hint = focus === "board"
-    ? "↑↓ choose   enter open   ctrl+r review   ctrl+x stop   r try again   tab back"
+    ? "↑↓ choose  enter open  ctrl+r review  ctrl+x stop  r retry  c clear  tab back"
     : `enter send   ${task ? "esc lead   " : ""}tab board   ${working ? "ctrl+x stop   " : ""}ctrl+r review   ctrl+k settings`;
 
   return (
@@ -313,11 +348,8 @@ export function App({ backend, projectName = "project", initialTheme = "quiet", 
               setDraft("lead", "Design a team for this project. It should ");
             }}
             onResumed={() => {
-              // The board is a different one now: t1 is no longer the same task.
-              for (const id of drafts.current.keys()) if (id !== "lead") drafts.current.delete(id);
-              setQuestions((current) => current.filter((item) => !item.thread));
               close();
-              show("lead");
+              leaveTasks();
               setNotice("Continuing this conversation. Nothing runs until you write.");
             }}
           />

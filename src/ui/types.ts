@@ -64,6 +64,8 @@ export type Backend = {
   diff(task: string): Promise<string>;
   accept(task: string): Promise<void>;
   reject(task: string): Promise<void>;
+  /** Removes every task and its unaccepted work. Refuses while agents work. */
+  clearBoard(): Promise<void>;
   onQuestion(handler: (question: Question) => void): void;
   team(): AgentRole[];
   updateTeam(team: AgentRole[]): Promise<void>;

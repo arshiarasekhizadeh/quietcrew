@@ -463,6 +463,35 @@ export class LiveBackend implements Backend {
     await this.forget(id);
   }
 
+  /** Removes every task with its conversation and private copy. The lead's conversation stays. */
+  async clearBoard(): Promise<void> {
+    this.assertIdle();
+    const drained = await Promise.race([this.scheduler.drained().then(() => true), Bun.sleep(5_000).then(() => false)]);
+    if (!drained) throw new Error("A stopped agent is still closing. Try again in a moment.");
+    // Something may have started while stopped agents were closing.
+    this.assertIdle();
+    const trees = [...this.trees.values()];
+    const sessions = [...this.sessions.keys()].map((id) => this.closeSession(id));
+    this.trees.clear();
+    this.direct.clear();
+    this.scheduler.clear();
+    this.state.replace({ lead: this.state.thread("lead") });
+    this.state.add("lead", "note", "Board cleared");
+    this.updates.push("The user cleared the board. Earlier tasks are gone and their ids may be used again.");
+    this.changed();
+    // Queued before any new task can ask for a tree, because new tasks reuse the same branch names.
+    await this.exclusive(async () => {
+      await Promise.all(sessions);
+      for (const tree of trees) await removeTree(this.cwd, tree);
+    });
+  }
+
+  private assertIdle(): void {
+    if (this.leadWorking || this.scheduler.tasks.some((task) => ["running", "waiting"].includes(task.state))) {
+      throw new Error("Agents are still working here. Wait for them or stop them with ctrl+x first.");
+    }
+  }
+
   /** Runs one operation on the user's repository at a time; git locks its index and accepts must not overlap. */
   private exclusive<T>(action: () => Promise<T>): Promise<T> {
     const result = this.repository.then(action);
@@ -526,9 +555,7 @@ export class LiveBackend implements Backend {
   async restoreRun(stored: StoredRun): Promise<void> {
     const store = new RunStore();
     if (stored.mode === "shared" && !stored.title) throw new Error("These agents worked directly in your folder. There is nothing to restore; discard the entry.");
-    if (this.leadWorking || this.scheduler.tasks.some((task) => ["running", "waiting"].includes(task.state))) {
-      throw new Error("Agents are still working here. Wait for them or stop them with ctrl+x first.");
-    }
+    this.assertIdle();
     if (openElsewhere(await store.load(stored.id).catch(() => stored))) throw new Error("This conversation is open in another window.");
     const editor = this.agents.find((agent) => this.effectiveAccess(agent) === "edit") ?? this.agents[0]!;
     // Runs saved before 0.2 merged every task into one branch and kept no conversation.

@@ -57,6 +57,7 @@ quietcrew --demo
 | `ctrl+r` | Review changes |
 | `ctrl+x` | Stop the open task, or the lead's reply |
 | `r` on the board | Try a failed or stopped task again |
+| `c` on the board | Clear the board. Asks first, because changes you have not accepted are deleted |
 | `ctrl+t` | Show every step an agent took, or one line per group |
 | `ctrl+o` | Continue an earlier conversation |
 | `ctrl+k` | Settings and every action, with search |

@@ -200,6 +200,30 @@ test("a conversation cannot be opened over running work or in two windows", asyn
   expect(backend.tasks()).toEqual([]);
 }, 10_000);
 
+test("clearing the board deletes its tasks and copies, keeps the lead's conversation, and frees the ids", async () => {
+  demo = await startDemo({ pace: 60, ask: false });
+  const { backend } = demo;
+  backend.send("@gameplay add a double jump");
+  await until(() => task("t1")?.state === "running", "work runs");
+  expect(backend.clearBoard()).rejects.toThrow("still working");
+  await until(() => task("t1")?.state === "review", "review");
+  backend.send("@builder something");
+  await until(() => task("t2")?.state === "running", "t2 runs");
+  // A stopped task may still be winding down when the board is cleared.
+  await backend.stop("t2");
+  const cleared = backend.clearBoard();
+  await until(() => !backend.tasks().length, "the board empties");
+  // Starts while the old copies are still being deleted, under the same id and branch.
+  backend.send("@gameplay add a double jump");
+  await cleared;
+  expect(text("lead")).toContain("Board cleared");
+  expect(text("lead")).toContain("you: @builder something");
+  expect(text("t2")).toBe("");
+  await until(() => task("t1")?.state === "review", "the new t1");
+  expect(await backend.diff("t1")).toContain("maxJumps");
+  expect(git("branch", "--list", "quietcrew/*")).toMatch(/^\S* ?quietcrew\/\S+\/t1$/);
+}, 10_000);
+
 test("runs saved by older versions can still be recovered", async () => {
   demo = await startDemo({ pace: 0 });
   const root = join(demo.cwd, "../old");

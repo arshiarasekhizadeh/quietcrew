@@ -425,6 +425,41 @@ describe("settings", () => {
   });
 });
 
+describe("clearing the board", () => {
+  test("c names the work that would be lost and clears only after a yes", async () => {
+    const backend = new TestBackend();
+    backend.task("t1", "accepted");
+    backend.task("t2", "review");
+    const { input, see, settle } = await open(backend);
+    input.pressTab();
+    await settle();
+    input.pressKey("c");
+    await see("Clear the board?");
+    expect(await settle(420)).toContain("t2 Title t2 (");
+    expect(backend.calls).toEqual([]);
+    // Finished after the question was asked, so it has to be asked again.
+    backend.task("t3", "review");
+    await settle();
+    input.pressEnter();
+    await see("t3 Title t3 (");
+    expect(backend.calls).toEqual([]);
+    await settle(420);
+    input.pressEnter();
+    await see("Board cleared");
+    expect(backend.calls).toEqual(["clearBoard"]);
+  });
+
+  test("it is refused while agents work", async () => {
+    const backend = new TestBackend();
+    backend.task("t1", "running");
+    const { input, see, settle } = await open(backend);
+    input.pressTab();
+    await settle();
+    input.pressKey("c");
+    expect(await see("Agents are still working")).not.toContain("Clear the board?");
+  });
+});
+
 test("quitting while agents work needs a second press", async () => {
   const backend = new TestBackend();
   backend.task("t1", "running");

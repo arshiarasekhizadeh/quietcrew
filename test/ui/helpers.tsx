@@ -61,6 +61,7 @@ export class TestBackend implements Backend {
   async diff() { return testDiff; }
   async accept(task: string) { this.record(`accept ${task}`); this.task(task, "accepted"); }
   async reject(task: string) { this.record(`reject ${task}`); this.task(task, "rejected"); }
+  async clearBoard() { this.record("clearBoard"); this.board = []; }
   onQuestion(handler: (question: Question) => void) { this.ask = handler; }
   team = () => this.agents;
   async updateTeam(team: AgentRole[]) { this.record("updateTeam"); this.agents = team; }
