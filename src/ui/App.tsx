@@ -51,6 +51,7 @@ export function App({ backend, projectName = "project", initialTheme = "quiet", 
   const lastTyped = useRef(0);
   const quitting = useRef(0);
   const conversation = useRef<ScrollBoxRenderable>(null);
+  const teamScroll = useRef<ScrollBoxRenderable>(null);
 
   const team = backend.team();
   const tasks = backend.tasks();
@@ -257,6 +258,8 @@ export function App({ backend, projectName = "project", initialTheme = "quiet", 
         const chosen = tasks[selected - 1];
         if (chosen) attempt(() => backend.retry(chosen.id));
       } else if (event.name === "c" && !event.ctrl) clearBoard();
+      else if (matchesKey(event, keys.scrollUp)) teamScroll.current?.scrollBy(-0.8, "viewport");
+      else if (matchesKey(event, keys.scrollDown)) teamScroll.current?.scrollBy(0.8, "viewport");
       else return;
     } else if (!(question && !hasDraft) && matchesKey(event, keys.scrollUp)) conversation.current?.scrollBy(-0.8, "viewport");
     else if (!(question && !hasDraft) && matchesKey(event, keys.scrollDown)) conversation.current?.scrollBy(0.8, "viewport");
@@ -316,7 +319,7 @@ export function App({ backend, projectName = "project", initialTheme = "quiet", 
           {showBoard && (
             <box width={wide ? boardWidth(width) : "100%"} flexShrink={0}>
               <Board
-                tasks={tasks} team={team} lead={lead} leadBusy={backend.leadBusy()} selected={selected} open={thread} focused={focus === "board"} state={backend.state}
+                tasks={tasks} team={team} lead={lead} leadBusy={backend.leadBusy()} selected={selected} open={thread} focused={focus === "board"} state={backend.state} teamScroll={teamScroll}
                 onSelect={(index) => show(tasks[index - 1]?.id ?? "lead")}
               />
             </box>

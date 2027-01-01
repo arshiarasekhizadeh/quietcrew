@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type RefObject } from "react";
 import type { ScrollBoxRenderable } from "@opentui/core";
 import { sanitizeText } from "../sanitize.ts";
 import type { CrewTask } from "../scheduler.ts";
@@ -15,7 +15,7 @@ export function taskDetail(task: CrewTask, state: CrewState): string {
 
 const settled = (task: CrewTask) => ["accepted", "done", "rejected"].includes(task.state);
 
-export function Board({ tasks, team, lead, leadBusy, selected, open, focused, state, onSelect }: {
+export function Board({ tasks, team, lead, leadBusy, selected, open, focused, state, teamScroll, onSelect }: {
   tasks: CrewTask[];
   team: AgentRole[];
   lead: string;
@@ -25,6 +25,7 @@ export function Board({ tasks, team, lead, leadBusy, selected, open, focused, st
   open: string;
   focused: boolean;
   state: CrewState;
+  teamScroll: RefObject<ScrollBoxRenderable | null>;
   onSelect(index: number): void;
 }) {
   const theme = useTheme();
@@ -33,10 +34,11 @@ export function Board({ tasks, team, lead, leadBusy, selected, open, focused, st
   useEffect(() => {
     if (focused) scroll.current?.scrollChildIntoView(`task-${selected}`);
   }, [selected, focused]);
+  const others = team.filter((agent) => agent.name !== lead);
   const background = (index: number, id: string) => focused && index === selected ? theme.selection : open === id ? theme.panel : undefined;
   return (
     <box flexDirection="column" flexGrow={1} border borderStyle="rounded" borderColor={focused ? theme.accent : theme.border} title={` Board${tasks.length ? ` ${tasks.filter(settled).length}/${tasks.length}` : ""} `}>
-      <scrollbox ref={scroll} flexGrow={1} flexShrink={1} scrollX={false} verticalScrollbarOptions={{ visible: false }}>
+      <scrollbox ref={scroll} flexGrow={1} flexShrink={1} flexBasis={0} minHeight="50%" scrollX={false} verticalScrollbarOptions={{ visible: false }}>
         <box id="task-0" flexDirection="row" paddingX={1} flexShrink={0} backgroundColor={background(0, "lead")} onMouseDown={() => onSelect(0)}>
           <text fg={color(lead)}>{sanitizeText(`${leadBusy ? "●" : "○"} ${lead}`)}</text>
           <text fg={theme.dim}>{leadBusy ? "  thinking" : "  ready"}</text>
@@ -59,15 +61,14 @@ export function Board({ tasks, team, lead, leadBusy, selected, open, focused, st
         ))}
         {!tasks.length && <text fg={theme.dim} marginTop={1} marginLeft={1} wrapMode="word">Tasks appear here when the lead starts them.</text>}
       </scrollbox>
-      <box flexDirection="column" flexShrink={0} paddingX={1} border={["top"]} borderColor={theme.border} title=" Team ">
-        {team.filter((agent) => agent.name !== lead).slice(0, 8).map((agent) => (
-          <box key={agent.name} flexDirection="row" height={1}>
+      <scrollbox ref={teamScroll} height={others.length + 1} flexShrink={1} scrollX={false} border={["top"]} borderColor={theme.border} title={focused ? " Team · pgup/pgdn " : " Team "}>
+        {others.map((agent) => (
+          <box key={agent.name} flexDirection="row" height={1} paddingX={1} flexShrink={0}>
             <text fg={color(agent.name)} flexShrink={0}>{sanitizeText(`${tasks.some((task) => task.agent === agent.name && task.state === "running") ? "●" : "○"} ${agent.name}`)}</text>
             <text fg={theme.dim} wrapMode="none" truncate flexShrink={1}>{sanitizeText(`  ${agent.model ?? agent.provider}${agent.access === "read" ? " · read only" : ""}`)}</text>
           </box>
         ))}
-        {team.length > 9 && <text fg={theme.dim}>{`+${team.length - 9} more`}</text>}
-      </box>
+      </scrollbox>
     </box>
   );
 }

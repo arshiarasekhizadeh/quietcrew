@@ -97,6 +97,43 @@ describe("layout", () => {
   });
 });
 
+describe("team list", () => {
+  const crowd = () => {
+    const backend = new TestBackend();
+    const builder = backend.agents[1]!;
+    backend.agents = [backend.agents[0]!, ...Array.from({ length: 11 }, (_, index) => ({ ...builder, name: `agent-${index + 1}` }))];
+    return backend;
+  };
+
+  test("a tall window shows every agent", async () => {
+    const { see } = await open(crowd(), { height: 40 });
+    const frame = await see("agent-11");
+    for (let number = 1; number <= 11; number += 1) expect(frame).toContain(`agent-${number} `);
+  });
+
+  for (const height of [16, 24]) {
+    test(`scrolls by wheel and keyboard at ${height} rows without hiding the tasks`, async () => {
+      const backend = crowd();
+      backend.task("t1", "review");
+      const { setup, input, see, settle } = await open(backend, { height });
+      const frame = await see("agent-1 ");
+      expect(frame).toContain("t1 Title t1");
+      expect(frame).not.toContain("agent-11");
+      const rows = frame.split("\n");
+      const y = rows.findIndex((row) => row.includes("agent-1 "));
+      const x = rows[y]!.indexOf("agent-1 ");
+      for (let turn = 0; turn < 15; turn += 1) await setup.mockMouse.scroll(x, y, "down");
+      expect(await see("agent-11")).toContain("t1 Title t1");
+      input.pressTab();
+      await settle();
+      for (let turn = 0; turn < 6; turn += 1) input.pressKey("\u001b[5~");
+      expect(await see("agent-1 ")).not.toContain("agent-11");
+      for (let turn = 0; turn < 6; turn += 1) input.pressKey("\u001b[6~");
+      await see("agent-11");
+    });
+  }
+});
+
 describe("conversation", () => {
   test("ctrl+j adds a line, enter sends, and the draft clears", async () => {
     const { backend, input, settle } = await open();

@@ -64,7 +64,7 @@ quietcrew --demo
 | `ctrl+g` / `ctrl+p` / `ctrl+u` | Settings: team / models / usage |
 | `ctrl+b` | Hide or show the board |
 | `ctrl+a` | Auto mode on or off |
-| `pgup` / `pgdn` | Scroll |
+| `pgup` / `pgdn` | Scroll the conversation, or the team while the board is focused |
 | `ctrl+c` | Quit. Asks once more while agents work |
 
 A message to a working agent interrupts it, and it continues the same task with what you said. A message to the busy lead waits for its current reply.
